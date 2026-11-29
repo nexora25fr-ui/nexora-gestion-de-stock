@@ -460,14 +460,17 @@ def verifier_installation():
         assert ed25519.verifier(ed25519.cle_publique(b"\x01" * 32), b"x", ed25519.signer(b"\x01" * 32, b"x"))
         assert len(lic.code) == 19
         b.fermer()
-        with open(os.path.join(dossier_donnees(), "verification.txt"), "w", encoding="utf-8") as f:
-            f.write(f"NEXORA Stock {VERSION} : installation vérifiée le {datetime.datetime.now():%d/%m/%Y %H:%M}\n")
-        return 0
-    except Exception:
-        traceback.print_exc()
-        return 1
+        resultat, code = f"NEXORA Stock {VERSION} : installation vérifiée le {datetime.datetime.now():%d/%m/%Y %H:%M}\n", 0
+    except Exception:  # le programme fenêtré n'a pas de console : le détail va dans le fichier
+        resultat, code = f"NEXORA Stock {VERSION} : ÉCHEC de la vérification\n{traceback.format_exc()}", 1
     finally:
         shutil.rmtree(dossier, ignore_errors=True)
+    try:
+        with open(os.path.join(dossier_donnees(), "verification.txt"), "w", encoding="utf-8") as f:
+            f.write(resultat)
+    except OSError:
+        pass
+    return code
 
 
 def main():

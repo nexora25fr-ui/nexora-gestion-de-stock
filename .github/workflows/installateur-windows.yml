@@ -29,6 +29,7 @@ jobs:
         shell: pwsh
         run: |
           $p = Start-Process -FilePath "dist\NEXORA-Stock\NEXORA-Stock.exe" -ArgumentList "--verifier" -Wait -PassThru
+          Get-Content "$HOME\NEXORA Stock\verification.txt" -ErrorAction SilentlyContinue
           if ($p.ExitCode -ne 0) { throw "Le programme fabriqué ne passe pas la vérification ($($p.ExitCode))" }
 
       - name: Fabrication de l'installateur (Inno Setup)
