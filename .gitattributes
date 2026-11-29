@@ -1,0 +1,9 @@
+# Fins de ligne : les .bat et .iss doivent rester au format Windows
+*.bat text eol=crlf
+*.iss text eol=crlf
+*.py text eol=lf
+*.md text eol=lf
+*.html text eol=lf
+*.ico binary
+*.png binary
+*.xlsx binary
