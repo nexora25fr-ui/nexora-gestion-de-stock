@@ -171,19 +171,19 @@ class EcranAccueil(Ecran):
             w.destroy()
         cartes = []
         if t["valeur_stock"] is not None:
-            cartes.append(("Valeur du stock", f"{fmt(t['valeur_stock'])} {dev}", f"au prix de vente : {fmt(t['valeur_vente'])}", False))
+            cartes.append(("Valeur du stock", f"{fmt(t['valeur_stock'])}", f"{dev} au coût moyen · {fmt(t['valeur_vente'])} au prix de vente", False))
         cartes += [
-            ("Articles actifs", fmt(t["nb_articles"]), "dans le catalogue", False),
-            ("En alerte", fmt(t["alertes"]), "au stock minimum ou en dessous", t["alertes"] > 0),
+            ("Articles", fmt(t["nb_articles"]), "actifs au catalogue", False),
+            ("En alerte", fmt(t["alertes"]), "au minimum ou en dessous", t["alertes"] > 0),
             ("En rupture", fmt(t["ruptures"]), "articles suivis à zéro", t["ruptures"] > 0),
-            ("Entrées du mois", fmt(t["entrees_mois"]["nb"]) + " bon(s)",
-             f"{fmt(t['entrees_mois']['valeur'])} {dev}" if t["entrees_mois"]["valeur"] is not None else "", False),
-            ("Sorties du mois", fmt(t["sorties_mois"]["nb"]) + " bon(s)",
-             f"{fmt(t['sorties_mois']['valeur'])} {dev}" if t["sorties_mois"]["valeur"] is not None else "", False),
+            ("Entrées du mois", fmt(t["entrees_mois"]["nb"]),
+             f"bon(s) · {fmt(t['entrees_mois']['valeur'])} {dev}" if t["entrees_mois"]["valeur"] is not None else "bon(s)", False),
+            ("Sorties du mois", fmt(t["sorties_mois"]["nb"]),
+             f"bon(s) · {fmt(t['sorties_mois']['valeur'])} {dev}" if t["sorties_mois"]["valeur"] is not None else "bon(s)", False),
         ]
         for i, (ti, v, n, al) in enumerate(cartes):
             carte_kpi(self.cartes, ti, v, n, al).grid(row=0, column=i, sticky="nsew", padx=(0 if i == 0 else 8, 0))
-            self.cartes.columnconfigure(i, weight=1)
+            self.cartes.columnconfigure(i, weight=1, uniform="kpi")
         self.t_depots.remplir([(d["id"], [d["code"], d["nom"], GENRES_DEPOT[d["genre"]], fmt(d["nb_articles"]),
                                           "" if d["valeur"] is None else fmt(d["valeur"])], ()) for d in t["par_depot"]])
         self.t_top.remplir([(a["id"], [f"{a['designation']} {a['dimension']}".strip(), f"{fmt_qte(a['quantite'])} {a['unite']}",
@@ -195,10 +195,10 @@ class EcranAccueil(Ecran):
 
 
 # ================================================================ articles
-COLONNES_ARTICLES = [("ref", "Référence", 110, "w"), ("des", "Désignation", 250, "w"), ("dim", "Dimension", 110, "w"),
-                     ("fam", "Famille", 190, "w"), ("u", "Unité", 60, "center"), ("q", "Quantité", 90, "e"),
-                     ("tot", "Total tous empl.", 100, "e"), ("min", "Minimum", 75, "e"), ("cump", "Coût moyen", 95, "e"),
-                     ("val", "Valeur", 110, "e"), ("pv", "Prix de vente", 95, "e")]
+COLONNES_ARTICLES = [("ref", "Référence", 100, "w"), ("des", "Désignation", 185, "w"), ("dim", "Dimension", 90, "w"),
+                     ("fam", "Famille", 160, "w"), ("u", "Unité", 55, "center"), ("q", "Quantité", 80, "e"),
+                     ("tot", "Total", 75, "e"), ("min", "Minimum", 78, "e"), ("cump", "Coût moyen", 92, "e"),
+                     ("val", "Valeur", 100, "e"), ("pv", "Prix vente", 85, "e")]
 
 
 class EcranArticles(Ecran):
@@ -216,14 +216,14 @@ class EcranArticles(Ecran):
         self._apres = None
         self.recherche.trace_add("write", lambda *a: self._planifier())
         ttk.Label(f, text="Famille").pack(side="left")
-        self.famille = Choix(f, choix_familles(self.base, TOUS), largeur=26, sur_changement=self.actualiser)
-        self.famille.pack(side="left", padx=(6, 12))
+        self.famille = Choix(f, choix_familles(self.base, TOUS), largeur=22, sur_changement=self.actualiser)
+        self.famille.pack(side="left", padx=(6, 10))
         ttk.Label(f, text="Emplacement").pack(side="left")
-        self.depot = Choix(f, choix_depots(self.base, avec_tous=True), largeur=22, sur_changement=self.actualiser)
-        self.depot.pack(side="left", padx=(6, 12))
+        self.depot = Choix(f, choix_depots(self.base, avec_tous=True), largeur=18, sur_changement=self.actualiser)
+        self.depot.pack(side="left", padx=(6, 10))
         self.filtre = Choix(f, [("", "Tous les articles"), ("en_stock", "En stock"), ("alerte", "En alerte (≤ minimum)"),
-                                ("rupture", "En rupture (0)")], largeur=20, sur_changement=self.actualiser)
-        self.filtre.pack(side="left", padx=(0, 12))
+                                ("rupture", "En rupture (0)")], largeur=18, sur_changement=self.actualiser)
+        self.filtre.pack(side="left", padx=(0, 10))
         self.inactifs = tk.BooleanVar()
         ttk.Checkbutton(f, text="Inactifs", variable=self.inactifs, command=self.actualiser).pack(side="left")
         b = self.barre()
@@ -231,14 +231,22 @@ class EcranArticles(Ecran):
         self.bouton(b, "Modifier", self.modifier, "articles.ecrire")
         self.bouton(b, "Fiche et historique", self.fiche)
         self.bouton(b, "Désactiver / réactiver", self.basculer, "articles.ecrire")
-        self.bouton(b, "Exporter Excel", self.exporter, "rapports.voir", cote="right")
+        excel = [(lib, cmd) for lib, cmd, droit in (
+            ("Importer un fichier Excel…", self.importer, "import.faire"),
+            ("Coller une liste d'articles…", self.coller_liste, "import.faire"),
+            ("Télécharger le modèle Excel…", lambda: proposer_modele(self, "article"), "import.faire"),
+            ("Exporter la liste vers Excel…", self.exporter, "rapports.voir")) if self.base.a_droit(droit)]
+        if excel:
+            mb = ttk.Menubutton(b, text="Excel ▾")
+            menu = tk.Menu(mb, tearoff=False, font=(theme.POLICE, 10))
+            for lib, cmd in excel:
+                menu.add_command(label=lib, command=cmd)
+            mb["menu"] = menu
+            mb.pack(side="right")
         self.bouton(b, "Imprimer", self.imprimer, "rapports.voir", cote="right")
-        self.bouton(b, "Modèle Excel", lambda: proposer_modele(self, "article"), "import.faire", cote="right")
-        self.bouton(b, "Coller une liste", self.coller_liste, "import.faire", cote="right")
-        self.bouton(b, "Importer Excel", self.importer, "import.faire", cote="right")
         self.voir_prix = self.base.a_droit("prix.voir")
         cols = COLONNES_ARTICLES if self.voir_prix else [c for c in COLONNES_ARTICLES if c[0] not in ("cump", "val")]
-        self.tableau = Tableau(self, cols, hauteur=20, sur_double_clic=self.fiche)
+        self.tableau = Tableau(self, cols, hauteur=12, sur_double_clic=self.fiche)
         self.tableau.pack(fill="both", expand=True)
         self.pied = ttk.Label(self, style="Info.TLabel")
         self.pied.pack(anchor="w", pady=(6, 0))
@@ -271,6 +279,8 @@ class EcranArticles(Ecran):
             res.append((a["id"], v, tag))
         self.tableau.remplir(res)
         dep = self.depot.valeur()
+        visibles = [c[0] for c in self.tableau.colonnes if dep or c[0] != "tot"]
+        self.tableau.tree["displaycolumns"] = visibles
         texte = f"{len(res)} article(s)" + (f" — quantités dans « {self.depot.get().split(' — ', 1)[-1]} »" if dep else " — quantités tous emplacements")
         if self.voir_prix:
             texte += f" — valeur : {fmt(valeur)} {self.base.devise()}"
@@ -615,7 +625,7 @@ class EcranBons(Ecran):
             cols += [("dep", "Emplacement", 170, "w"), ("tiers", "Fournisseur / client", 190, "w")]
         cols += [("piece", "Pièce", 100, "w"), ("nb", "Lignes", 60, "e"), ("val", "Valeur", 110, "e"), ("par", "Saisi par", 120, "w"),
                  ("etat", "État", 160, "w")]
-        self.tableau = Tableau(self, cols, hauteur=20, sur_double_clic=self.imprimer)
+        self.tableau = Tableau(self, cols, hauteur=12, sur_double_clic=self.imprimer)
         self.tableau.pack(fill="both", expand=True)
         self.pied = ttk.Label(self, style="Info.TLabel")
         self.pied.pack(anchor="w", pady=(6, 0))
@@ -731,7 +741,7 @@ class SaisieBon(tk.Toplevel):
         # ---- ajout d'article
         m = ttk.LabelFrame(c, text=" Ajouter un article ", padding=8)
         m.pack(fill="x", pady=(8, 0))
-        self.selecteur = SelecteurArticle(m, self.base, self._choisir, depot_id=self.depot.valeur(), hauteur=6)
+        self.selecteur = SelecteurArticle(m, self.base, self._choisir, depot_id=self.depot.valeur(), hauteur=5)
         self.selecteur.grid(row=0, column=0, rowspan=4, sticky="nsew", padx=(0, 14))
         m.columnconfigure(0, weight=1)
         d = ttk.Frame(m)
@@ -763,10 +773,10 @@ class SaisieBon(tk.Toplevel):
             cols += [("p", "Prix / coût", 100, "e"), ("m", "Montant", 110, "e")]
         if genre != "entree":
             cols += [("dispo", "Disponible", 90, "e")]
-        self.tableau = Tableau(c, cols, hauteur=8, sur_double_clic=self.modifier_ligne)
-        self.tableau.pack(fill="both", expand=True, pady=(8, 0))
         b = ttk.Frame(c)
-        b.pack(fill="x", pady=(6, 0))
+        b.pack(fill="x", pady=(6, 0), side="bottom")
+        self.tableau = Tableau(c, cols, hauteur=6, sur_double_clic=self.modifier_ligne)
+        self.tableau.pack(fill="both", expand=True, pady=(8, 0))
         ttk.Button(b, text="Retirer la ligne", command=self.retirer).pack(side="left")
         ttk.Button(b, text="Modifier la quantité", command=self.modifier_ligne).pack(side="left", padx=6)
         self.total = ttk.Label(b, style="Total.TLabel")
@@ -973,7 +983,7 @@ class EcranInventaires(Ecran):
         self.bouton(b, "Abandonner", self.abandonner, "inventaire.valider", "Danger.TButton", cote="right")
         self.tableau = Tableau(self, [("num", "N°", 120, "w"), ("date", "Ouvert le", 90, "w"), ("emp", "Emplacement", 190, "w"),
                                       ("fam", "Famille", 170, "w"), ("av", "Comptés", 100, "e"), ("statut", "État", 90, "w"),
-                                      ("par", "Ouvert par", 130, "w"), ("val", "Terminé par", 200, "w")], hauteur=18,
+                                      ("par", "Ouvert par", 130, "w"), ("val", "Terminé par", 200, "w")], hauteur=12,
                                sur_double_clic=self.saisir)
         self.tableau.pack(fill="both", expand=True)
         self.actualiser()
@@ -1094,10 +1104,12 @@ class SaisieInventaire(tk.Toplevel):
             if self.voir_prix:
                 cols += [("vec", "Valeur écart", 110, "e")]
         cols += [("par", "Compté par", 120, "w")]
-        self.tableau = Tableau(c, cols, hauteur=16, sur_selection=self._selection)
-        self.tableau.pack(fill="both", expand=True)
+        self.tableau = Tableau(c, cols, hauteur=10, sur_selection=self._selection)
+        b = ttk.Frame(c)
+        b.pack(fill="x", pady=(8, 0), side="bottom")
         s = ttk.LabelFrame(c, text=" Saisie ", padding=8)
-        s.pack(fill="x", pady=(8, 0))
+        s.pack(fill="x", pady=(8, 0), side="bottom")
+        self.tableau.pack(fill="both", expand=True)
         self.lbl = ttk.Label(s, text="Choisissez un article dans la liste (ou scannez-le).", font=(theme.POLICE, 11, "bold"), foreground=theme.MARINE)
         self.lbl.pack(side="left")
         ttk.Button(s, text="Effacer le comptage", command=self.effacer).pack(side="right")
@@ -1107,8 +1119,6 @@ class SaisieInventaire(tk.Toplevel):
         self.e_qte.pack(side="right")
         self.e_qte.bind("<Return>", lambda e: self.enregistrer())
         ttk.Label(s, text="Quantité comptée").pack(side="right", padx=6)
-        b = ttk.Frame(c)
-        b.pack(fill="x", pady=(8, 0))
         ttk.Button(b, text="Fermer", command=self.destroy).pack(side="right")
         if self.valider_ok and self.inv["statut"] == "en_cours":
             ttk.Button(b, text="✔ Valider l'inventaire…", style="Accent.TButton", command=self.valider).pack(side="right", padx=6)
@@ -1474,13 +1484,13 @@ class EcranAlertes(Ecran):
         self.t_cmd = Tableau(self.onglets, [("four", "Fournisseur", 170, "w"), ("ref", "Référence", 110, "w"), ("des", "Désignation", 260, "w"),
                                             ("u", "Unité", 60, "center"), ("tot", "Stock total", 90, "e"), ("min", "Minimum", 80, "e"),
                                             ("conso", "Sorties / mois", 100, "e"), ("cmd", "À commander", 100, "e"),
-                                            ("val", "Estimation", 110, "e")], hauteur=18)
+                                            ("val", "Estimation", 110, "e")], hauteur=12)
         self.t_rup = Tableau(self.onglets, [("ref", "Référence", 110, "w"), ("des", "Désignation", 280, "w"), ("fam", "Famille", 200, "w"),
                                             ("u", "Unité", 60, "center"), ("tot", "Stock total", 90, "e"), ("min", "Minimum", 80, "e"),
-                                            ("four", "Fournisseur", 170, "w")], hauteur=18)
+                                            ("four", "Fournisseur", 170, "w")], hauteur=12)
         self.t_dor = Tableau(self.onglets, [("ref", "Référence", 110, "w"), ("des", "Désignation", 280, "w"), ("q", "En stock", 90, "e"),
                                             ("u", "Unité", 60, "center"), ("val", "Valeur", 110, "e"), ("der", "Dernière sortie", 110, "center"),
-                                            ("j", "Jours", 70, "e")], hauteur=18)
+                                            ("j", "Jours", 70, "e")], hauteur=12)
         self.onglets.add(self.t_cmd, text="  À commander  ")
         self.onglets.add(self.t_rup, text="  En alerte / rupture  ")
         self.onglets.add(self.t_dor, text="  Dormants  ")
@@ -1546,7 +1556,7 @@ class EcranFournisseurs(Ecran):
         self.bouton(b, "Modèle Excel", lambda: proposer_modele(self, "fournisseur"), "import.faire", cote="right")
         self.bouton(b, "Importer Excel", self.importer, "import.faire", cote="right")
         self.tableau = Tableau(self, [("nom", "Nom", 230, "w"), ("tel", "Téléphone", 150, "w"), ("mail", "E-mail", 190, "w"),
-                                      ("adr", "Adresse", 220, "w"), ("ifu", "IFU", 120, "w"), ("note", "Note", 200, "w")], hauteur=20,
+                                      ("adr", "Adresse", 220, "w"), ("ifu", "IFU", 120, "w"), ("note", "Note", 200, "w")], hauteur=12,
                                sur_double_clic=self.modifier)
         self.tableau.pack(fill="both", expand=True)
         self.actualiser()
@@ -1614,7 +1624,7 @@ class EcranDepots(Ecran):
         self.tableau = Tableau(self, [("code", "Code", 70, "w"), ("nom", "Nom", 220, "w"), ("genre", "Type", 90, "w"),
                                       ("adr", "Adresse", 220, "w"), ("resp", "Responsable", 160, "w"), ("tel", "Téléphone", 130, "w"),
                                       ("nb", "Articles en stock", 120, "e"), ("val", "Valeur", 120, "e"), ("etat", "État", 80, "w")],
-                               hauteur=18, sur_double_clic=self.modifier)
+                               hauteur=12, sur_double_clic=self.modifier)
         self.tableau.pack(fill="both", expand=True)
         self.actualiser()
 
@@ -1769,7 +1779,7 @@ class EcranUtilisateurs(Ecran):
         ttk.Button(b, text="Nouveau code de secours", command=self.secours).pack(side="right")
         ttk.Button(b, text="Tableau des droits", command=self.droits).pack(side="right", padx=6)
         self.tableau = Tableau(self, [("login", "Identifiant", 140, "w"), ("nom", "Nom", 220, "w"), ("role", "Rôle", 200, "w"),
-                                      ("etat", "État", 90, "w"), ("cree", "Créé le", 140, "w")], hauteur=16, sur_double_clic=self.modifier)
+                                      ("etat", "État", 90, "w"), ("cree", "Créé le", 140, "w")], hauteur=12, sur_double_clic=self.modifier)
         self.tableau.pack(fill="both", expand=True)
         self.actualiser()
 
@@ -1841,7 +1851,7 @@ class EcranJournal(Ecran):
         ttk.Button(f, text="Afficher", command=self.actualiser).pack(side="left")
         ttk.Button(f, text="Exporter Excel", command=self.exporter).pack(side="right")
         self.tableau = Tableau(self, [("h", "Date et heure", 150, "w"), ("u", "Utilisateur", 150, "w"), ("a", "Action", 230, "w"),
-                                      ("d", "Détail", 520, "w")], hauteur=22)
+                                      ("d", "Détail", 520, "w")], hauteur=12)
         self.tableau.pack(fill="both", expand=True)
         self.actualiser()
 
@@ -1871,7 +1881,7 @@ class EcranSauvegardes(Ecran):
         self.bouton(b, "Restaurer une sauvegarde…", self.restaurer, "sauvegarde.restaurer", "Danger.TButton", cote="right")
         self.info = ttk.Label(self, style="Info.TLabel")
         self.info.pack(anchor="w", pady=(0, 6))
-        self.tableau = Tableau(self, [("nom", "Fichier", 320, "w"), ("date", "Date", 160, "w"), ("taille", "Taille", 100, "e")], hauteur=16)
+        self.tableau = Tableau(self, [("nom", "Fichier", 320, "w"), ("date", "Date", 160, "w"), ("taille", "Taille", 100, "e")], hauteur=12)
         self.tableau.pack(fill="both", expand=True)
         self.actualiser()
 

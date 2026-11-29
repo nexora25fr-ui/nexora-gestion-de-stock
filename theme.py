@@ -34,6 +34,7 @@ def appliquer(racine):
     racine.configure(background=BLEU_PALE)
     racine.option_add("*Toplevel.background", BLEU_PALE)
     racine.option_add("*Font", (POLICE, 10))
+    racine.option_add("*TLabel.Font", "")  # les étiquettes ttk prennent la police de leur style (titres, chiffres clés)
     st.configure(".", background=BLEU_PALE, foreground=TEXTE, font=(POLICE, 10), bordercolor="#9cc2b4", lightcolor=BLANC, darkcolor="#86b0a0")
     st.configure("TFrame", background=BLEU_PALE)
     st.configure("TLabel", background=BLEU_PALE, foreground=TEXTE)

@@ -462,12 +462,12 @@ class Defilant(ttk.Frame):
 
 
 def carte_kpi(parent, titre, valeur, note="", alerte=False):
-    f = ttk.Frame(parent, style="Kpi.TFrame", padding=(14, 10))
+    f = ttk.Frame(parent, style="Kpi.TFrame", padding=(12, 8))
     tk.Frame(f, background=theme.JAUNE if not alerte else theme.ROUGE, height=3).pack(fill="x", pady=(0, 6))
     ttk.Label(f, text=titre.upper(), style="KpiTitre.TLabel").pack(anchor="w")
     ttk.Label(f, text=valeur, style="KpiAlerte.TLabel" if alerte else "KpiValeur.TLabel").pack(anchor="w")
     if note:
-        ttk.Label(f, text=note, style="KpiNote.TLabel").pack(anchor="w")
+        ttk.Label(f, text=note, style="KpiNote.TLabel", wraplength=170, justify="left").pack(anchor="w")
     return f
 
 

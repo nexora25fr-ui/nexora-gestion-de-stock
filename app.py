@@ -238,15 +238,15 @@ class Application(tk.Tk):
         self.bandeau.pack(fill="x")
         self.bandeau.maj(self.base.identite_publique())
         self.banniere = tk.Label(self, text="", bg=theme.ROUGE, fg=theme.BLANC, font=(theme.POLICE, 10, "bold"), pady=4)
+        barre = ttk.Frame(self, style="Barre.TFrame", padding=(10, 3))
+        barre.pack(fill="x", side="bottom")
         corps = ttk.Frame(self)
         corps.pack(fill="both", expand=True)
-        self.menu = tk.Frame(corps, bg=theme.MENU_FOND, width=230)
+        self.menu = tk.Frame(corps, bg=theme.MENU_FOND, width=220)
         self.menu.pack(side="left", fill="y")
         self.menu.pack_propagate(False)
         self.zone = ttk.Frame(corps)
         self.zone.pack(side="left", fill="both", expand=True)
-        barre = ttk.Frame(self, style="Barre.TFrame", padding=(10, 4))
-        barre.pack(fill="x", side="bottom")
         u = self.base.user
         ttk.Label(barre, text=f"{u['nom']} — {droits.ROLES.get(u['role'], u['role'])}", style="Barre.TLabel").pack(side="left")
         self.lbl_message = ttk.Label(barre, text="", style="Barre.TLabel", foreground=theme.BLEU)
@@ -269,24 +269,24 @@ class Application(tk.Tk):
         for w in self.menu.winfo_children():
             w.destroy()
         self.items_menu = {}
-        tk.Frame(self.menu, bg=theme.MENU_FOND, height=8).pack(fill="x")
+        tk.Frame(self.menu, bg=theme.MENU_FOND, height=4).pack(fill="x")
         for section, items in MENU:
             visibles = [(c, l) for c, l, d in items if self._autorise(d)]
             if not visibles:
                 continue
             if section:
                 tk.Label(self.menu, text=section, bg=theme.MENU_FOND, fg=theme.MENU_SECTION, font=(theme.POLICE, 8, "bold"),
-                         anchor="w", padx=18).pack(fill="x", pady=(12, 2))
+                         anchor="w", padx=18).pack(fill="x", pady=(8, 1))
             for cle, libelle in visibles:
                 item = tk.Label(self.menu, text=libelle, bg=theme.MENU_FOND, fg=theme.MENU_TEXTE, font=(theme.POLICE, 10),
-                                anchor="w", padx=18, pady=7, cursor="hand2")
+                                anchor="w", padx=18, pady=4, cursor="hand2")
                 item.pack(fill="x")
                 item.bind("<Button-1>", lambda e, c=cle: self.aller(c))
                 item.bind("<Enter>", lambda e, c=cle: self._survol(c, True))
                 item.bind("<Leave>", lambda e, c=cle: self._survol(c, False))
                 self.items_menu[cle] = item
-        tk.Label(self.menu, text=f"NEXORA Stock {VERSION}\nF2 entrée · F3 sortie · F4 transfert", bg=theme.MENU_FOND,
-                 fg=theme.MENU_SECTION, font=(theme.POLICE, 8), justify="left", anchor="w", padx=18).pack(side="bottom", fill="x", pady=10)
+        tk.Label(self.menu, text=f"Version {VERSION}\nF2 entrée · F3 sortie · F4 transfert", bg=theme.MENU_FOND,
+                 fg=theme.MENU_SECTION, font=(theme.POLICE, 7), anchor="w", justify="left", padx=14).pack(side="bottom", fill="x", pady=4)
         if self.cle in self.items_menu:
             self._marquer(self.cle)
 
