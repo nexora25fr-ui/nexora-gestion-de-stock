@@ -1,0 +1,18 @@
+# Secrets et données : ne jamais envoyer sur GitHub
+cle_privee_EDITEUR.txt
+licences_emises*.csv
+resets_emis*.csv
+*.db
+*.db-journal
+*.db-wal
+*.db-shm
+nexora_stock_essai.dat
+sauvegardes/
+
+# Fichiers fabriqués
+__pycache__/
+*.pyc
+build/
+dist/
+installateur/
+*.spec

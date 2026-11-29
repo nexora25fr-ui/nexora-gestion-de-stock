@@ -1,0 +1,1905 @@
+"""Couche données et logique métier — NEXORA Gestion de stock (SQLite, bibliothèque standard uniquement).
+
+Principes :
+- Le stock est suivi PAR EMPLACEMENT (magasins et dépôts). Le coût moyen pondéré (CUMP) est commun à l'article.
+- Tout mouvement passe par un BON : entrée, sortie, transfert ou ajustement d'inventaire. Rien n'est modifié ni supprimé :
+  une erreur se corrige en ANNULANT le bon (mouvements inverses, motif obligatoire, réservé au directeur).
+- Chaque action est signée (utilisateur, date et heure) dans le journal.
+- Les montants sont en francs (FCFA par défaut) ; les quantités acceptent des décimales seulement si l'unité le permet
+  (tonne, m³, kg…), jamais pour une pièce, une barre ou un sac.
+"""
+import datetime
+import math
+import os
+import sqlite3
+import unicodedata
+
+import droits
+import licence as licence_module
+
+VERSION = "1.0.0"
+NOM_LOGICIEL = "NEXORA - GESTION DE STOCK"
+CODE_LOGICIEL = "NEXORA-STOCK"
+DEVISE_DEFAUT = "FCFA"
+SEUIL_JOURNAL = 1000  # lignes affichées dans le journal
+EPS = 1e-9
+
+CHAMPS_ENTREPRISE = [
+    ("nom", "Nom de l'entreprise"),
+    ("activite", "Activité (ex. Matériaux de construction et plomberie)"),
+    ("adresse", "Adresse"),
+    ("telephone", "Téléphone"),
+    ("email", "E-mail"),
+    ("ifu", "IFU"),
+    ("rccm", "RCCM"),
+    ("pied_page", "Mention en bas des documents"),
+]
+OPTIONS_DEFAUT = {"devise": DEVISE_DEFAUT, "stock_negatif": "0", "jours_dormant": "90"}
+
+GENRES = {"entree": "Entrée", "sortie": "Sortie", "transfert": "Transfert", "ajustement": "Ajustement d'inventaire"}
+MOTIFS = {
+    "entree": {
+        "achat": "Achat / réception fournisseur",
+        "retour_client": "Retour client",
+        "stock_initial": "Stock initial (reprise)",
+        "autre_entree": "Autre entrée",
+    },
+    "sortie": {
+        "vente": "Vente au comptoir",
+        "livraison": "Livraison client / chantier",
+        "casse": "Casse / détérioration",
+        "perte": "Perte / manquant constaté",
+        "usage_interne": "Usage interne",
+        "retour_fournisseur": "Retour au fournisseur",
+        "autre_sortie": "Autre sortie",
+    },
+    "transfert": {"transfert": "Transfert entre emplacements"},
+    "ajustement": {"inventaire": "Ajustement d'inventaire"},
+}
+PREFIXES = {"entree": "BE", "sortie": "BS", "transfert": "BT", "ajustement": "AJ"}
+TITRES_BON = {"entree": "BON D'ENTRÉE", "sortie": "BON DE SORTIE", "transfert": "BON DE TRANSFERT", "ajustement": "AJUSTEMENT D'INVENTAIRE"}
+DROIT_GENRE = {"entree": "entrees.saisir", "sortie": "sorties.saisir", "transfert": "transferts.saisir", "ajustement": "inventaire.valider"}
+GENRES_DEPOT = {"magasin": "Magasin", "depot": "Dépôt"}
+
+# Unités livrées avec le logiciel : (code, nom, décimales autorisées)
+UNITES_DEFAUT = [
+    ("pce", "Pièce", 0), ("barre", "Barre", 0), ("rouleau", "Rouleau", 0), ("sac", "Sac", 0), ("carton", "Carton", 0),
+    ("paquet", "Paquet", 0), ("boite", "Boîte", 0), ("lot", "Lot", 0), ("jeu", "Jeu", 0), ("seau", "Seau", 0),
+    ("bidon", "Bidon", 0), ("tube", "Tube", 0), ("feuille", "Feuille (tôle, contreplaqué)", 0), ("palette", "Palette", 0),
+    ("voyage", "Voyage (camion)", 0), ("t", "Tonne", 1), ("kg", "Kilogramme", 1), ("m3", "Mètre cube (m³)", 1),
+    ("m", "Mètre", 1), ("m2", "Mètre carré (m²)", 1), ("l", "Litre", 1),
+]
+# Pack de départ « Matériaux de construction & plomberie » : famille -> sous-familles
+PACK_MATERIAUX = {
+    "Tuyauterie PVC": ["Tubes PVC pression", "Tubes PVC évacuation", "Raccords PVC"],
+    "Tuyauterie PPR": ["Tubes PPR", "Raccords PPR"],
+    "Polyéthylène (PEHD)": ["Rouleaux PEHD", "Raccords à compression"],
+    "Galvanisé et acier": ["Tubes galvanisés", "Raccords galvanisés"],
+    "Robinetterie": ["Robinets", "Vannes", "Mitigeurs", "Flexibles"],
+    "Sanitaire": ["WC", "Lavabos et éviers", "Douches", "Accessoires sanitaires"],
+    "Colles et étanchéité": ["Colles", "Téflon et filasse", "Silicone et mastic"],
+    "Ciment et liants": ["Ciment", "Chaux et plâtre"],
+    "Fer et acier": ["Fer à béton", "Fil d'attache", "Treillis"],
+    "Agrégats": ["Sable", "Gravier"],
+    "Toiture": ["Tôles", "Accessoires de toiture"],
+    "Bois et coffrage": [],
+    "Quincaillerie": ["Visserie et pointes", "Outillage"],
+    "Peinture": [],
+    "Divers": [],
+}
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS parametres (cle TEXT PRIMARY KEY, valeur TEXT NOT NULL DEFAULT '');
+CREATE TABLE IF NOT EXISTS utilisateurs (
+    id INTEGER PRIMARY KEY, login TEXT NOT NULL UNIQUE, nom TEXT NOT NULL, role TEXT NOT NULL,
+    sel TEXT NOT NULL, empreinte TEXT NOT NULL, actif INTEGER NOT NULL DEFAULT 1,
+    echecs INTEGER NOT NULL DEFAULT 0, verrou_jusqua TEXT NOT NULL DEFAULT '',
+    cree_le TEXT NOT NULL DEFAULT (datetime('now', 'localtime')));
+CREATE TABLE IF NOT EXISTS journal (
+    id INTEGER PRIMARY KEY, horodatage TEXT NOT NULL, utilisateur TEXT NOT NULL, action TEXT NOT NULL,
+    detail TEXT NOT NULL DEFAULT '');
+CREATE TABLE IF NOT EXISTS depots (
+    id INTEGER PRIMARY KEY, code TEXT NOT NULL UNIQUE COLLATE NOCASE, nom TEXT NOT NULL UNIQUE COLLATE NOCASE,
+    genre TEXT NOT NULL CHECK (genre IN ('magasin', 'depot')), adresse TEXT NOT NULL DEFAULT '',
+    responsable TEXT NOT NULL DEFAULT '', telephone TEXT NOT NULL DEFAULT '', actif INTEGER NOT NULL DEFAULT 1);
+CREATE TABLE IF NOT EXISTS familles (
+    id INTEGER PRIMARY KEY, nom TEXT NOT NULL COLLATE NOCASE, parent_id INTEGER NOT NULL DEFAULT 0,
+    UNIQUE (parent_id, nom));
+CREATE TABLE IF NOT EXISTS unites (
+    id INTEGER PRIMARY KEY, code TEXT NOT NULL UNIQUE COLLATE NOCASE, nom TEXT NOT NULL,
+    decimale INTEGER NOT NULL DEFAULT 0);
+CREATE TABLE IF NOT EXISTS fournisseurs (
+    id INTEGER PRIMARY KEY, nom TEXT NOT NULL UNIQUE COLLATE NOCASE, telephone TEXT NOT NULL DEFAULT '',
+    email TEXT NOT NULL DEFAULT '', adresse TEXT NOT NULL DEFAULT '', ifu TEXT NOT NULL DEFAULT '',
+    note TEXT NOT NULL DEFAULT '', actif INTEGER NOT NULL DEFAULT 1);
+CREATE TABLE IF NOT EXISTS articles (
+    id INTEGER PRIMARY KEY, reference TEXT NOT NULL UNIQUE COLLATE NOCASE, designation TEXT NOT NULL,
+    famille_id INTEGER REFERENCES familles(id), marque TEXT NOT NULL DEFAULT '', dimension TEXT NOT NULL DEFAULT '',
+    unite_id INTEGER NOT NULL REFERENCES unites(id), colis_nom TEXT NOT NULL DEFAULT '',
+    colis_qte REAL NOT NULL DEFAULT 0, code_barres TEXT NOT NULL DEFAULT '', seuil REAL NOT NULL DEFAULT 0,
+    prix_achat REAL NOT NULL DEFAULT 0, cump REAL NOT NULL DEFAULT 0, prix_vente REAL NOT NULL DEFAULT 0,
+    fournisseur_id INTEGER REFERENCES fournisseurs(id), note TEXT NOT NULL DEFAULT '',
+    actif INTEGER NOT NULL DEFAULT 1, cree_le TEXT NOT NULL DEFAULT (datetime('now', 'localtime')));
+CREATE INDEX IF NOT EXISTS ix_articles_code_barres ON articles(code_barres);
+CREATE TABLE IF NOT EXISTS stocks (
+    article_id INTEGER NOT NULL REFERENCES articles(id), depot_id INTEGER NOT NULL REFERENCES depots(id),
+    quantite REAL NOT NULL DEFAULT 0, PRIMARY KEY (article_id, depot_id)) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS inventaires (
+    id INTEGER PRIMARY KEY, numero TEXT NOT NULL UNIQUE, depot_id INTEGER NOT NULL REFERENCES depots(id),
+    famille_id INTEGER REFERENCES familles(id), date TEXT NOT NULL,
+    statut TEXT NOT NULL DEFAULT 'en_cours' CHECK (statut IN ('en_cours', 'valide', 'abandonne')),
+    note TEXT NOT NULL DEFAULT '', utilisateur TEXT NOT NULL DEFAULT '', cree_le TEXT NOT NULL,
+    valide_par TEXT NOT NULL DEFAULT '', valide_le TEXT NOT NULL DEFAULT '', bon_id INTEGER);
+CREATE TABLE IF NOT EXISTS lignes_inventaire (
+    inventaire_id INTEGER NOT NULL REFERENCES inventaires(id), article_id INTEGER NOT NULL REFERENCES articles(id),
+    theorique REAL NOT NULL, compte REAL, cout REAL NOT NULL DEFAULT 0, compte_par TEXT NOT NULL DEFAULT '',
+    PRIMARY KEY (inventaire_id, article_id)) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS bons (
+    id INTEGER PRIMARY KEY, numero TEXT NOT NULL UNIQUE,
+    genre TEXT NOT NULL CHECK (genre IN ('entree', 'sortie', 'transfert', 'ajustement')),
+    motif TEXT NOT NULL, date TEXT NOT NULL, depot_id INTEGER NOT NULL REFERENCES depots(id),
+    depot_dest_id INTEGER REFERENCES depots(id), fournisseur_id INTEGER REFERENCES fournisseurs(id),
+    tiers TEXT NOT NULL DEFAULT '', reference_externe TEXT NOT NULL DEFAULT '', note TEXT NOT NULL DEFAULT '',
+    valeur REAL NOT NULL DEFAULT 0, utilisateur TEXT NOT NULL DEFAULT '', cree_le TEXT NOT NULL,
+    annule INTEGER NOT NULL DEFAULT 0, annule_par TEXT NOT NULL DEFAULT '', annule_le TEXT NOT NULL DEFAULT '',
+    motif_annulation TEXT NOT NULL DEFAULT '', inventaire_id INTEGER REFERENCES inventaires(id));
+CREATE INDEX IF NOT EXISTS ix_bons_genre_date ON bons(genre, date);
+CREATE TABLE IF NOT EXISTS lignes_bon (
+    id INTEGER PRIMARY KEY, bon_id INTEGER NOT NULL REFERENCES bons(id),
+    article_id INTEGER NOT NULL REFERENCES articles(id), quantite REAL NOT NULL, prix_unitaire REAL NOT NULL DEFAULT 0);
+CREATE INDEX IF NOT EXISTS ix_lignes_bon ON lignes_bon(bon_id);
+CREATE TABLE IF NOT EXISTS mouvements (
+    id INTEGER PRIMARY KEY, date TEXT NOT NULL, horodatage TEXT NOT NULL,
+    article_id INTEGER NOT NULL REFERENCES articles(id), depot_id INTEGER NOT NULL REFERENCES depots(id),
+    quantite REAL NOT NULL, cout_unitaire REAL NOT NULL DEFAULT 0, stock_apres REAL NOT NULL DEFAULT 0,
+    bon_id INTEGER NOT NULL REFERENCES bons(id), annulation INTEGER NOT NULL DEFAULT 0,
+    utilisateur TEXT NOT NULL DEFAULT '');
+CREATE INDEX IF NOT EXISTS ix_mvt_article ON mouvements(article_id, date);
+CREATE INDEX IF NOT EXISTS ix_mvt_depot ON mouvements(depot_id, date);
+CREATE INDEX IF NOT EXISTS ix_mvt_bon ON mouvements(bon_id);
+"""
+
+
+class DroitRefuse(ValueError):
+    """L'utilisateur connecté n'a pas le droit d'effectuer cette action (ou l'essai est terminé)."""
+
+
+# ---------------------------------------------------------------- outils
+def arrondi(x):
+    """Arrondi commercial au franc (0,5 → supérieur), sans l'arrondi « au pair » de Python."""
+    return math.floor(x + 0.5 + 1e-9)
+
+
+def sans_accents(texte):
+    """« Élève » -> « eleve » : pour chercher sans se soucier des majuscules ni des accents."""
+    return "".join(c for c in unicodedata.normalize("NFD", str(texte or "").lower()) if unicodedata.category(c) != "Mn")
+
+
+def nombre_import(x, defaut=0):
+    """Lit un nombre venu d'un fichier ou d'un champ : accepte « 1 500 », « 1.500 », « 1 500,50 », « 2,5 ». Vide = defaut."""
+    if x is None:
+        return defaut
+    if isinstance(x, (int, float)):
+        return float(x)
+    t = str(x).strip().replace(" ", "").replace(" ", "").replace(" ", "")
+    for suffixe in ("fcfa", "cfa", "f"):
+        if t.lower().endswith(suffixe):
+            t = t[: -len(suffixe)]
+            break
+    if not t:
+        return defaut
+    if "," in t and "." not in t:  # virgule décimale à la française
+        t = t.replace(",", ".")
+    elif "," in t and "." in t:  # 1.500,50 ou 1,500.50 : le dernier signe est la décimale
+        if t.rfind(",") > t.rfind("."):
+            t = t.replace(".", "").replace(",", ".")
+        else:
+            t = t.replace(",", "")
+    elif t.count(".") > 1:  # 1.500.000
+        t = t.replace(".", "")
+    try:
+        return float(t)
+    except ValueError:
+        raise ValueError(f"« {x} » n'est pas un nombre valide.") from None
+
+
+def aujourdhui():
+    return datetime.date.today().isoformat()
+
+
+def maintenant():
+    return datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+
+
+def date_fr(iso):
+    """2026-11-29 -> 29/11/2026 (laisse tel quel ce qui n'est pas une date)."""
+    try:
+        return datetime.date.fromisoformat(str(iso)[:10]).strftime("%d/%m/%Y")
+    except ValueError:
+        return str(iso or "")
+
+
+def date_iso(texte):
+    """« 29/11/2026 », « 29-11-2026 », « 29/11/26 » ou « 2026-11-29 » -> « 2026-11-29 ». Lève ValueError sinon."""
+    t = str(texte or "").strip()
+    if not t:
+        raise ValueError("Date obligatoire (jj/mm/aaaa).")
+    for f in ("%d/%m/%Y", "%d-%m-%Y", "%d.%m.%Y", "%Y-%m-%d", "%d/%m/%y"):
+        try:
+            return datetime.datetime.strptime(t, f).date().isoformat()
+        except ValueError:
+            pass
+    raise ValueError(f"« {texte} » n'est pas une date valide (jj/mm/aaaa).")
+
+
+def fmt(n):
+    """Montant en francs : 1234567.4 -> « 1 234 567 »."""
+    n = arrondi(n or 0)
+    return ("-" if n < 0 else "") + f"{abs(n):,}".replace(",", " ")
+
+
+def fmt_qte(q):
+    """Quantité : 12 -> « 12 », 2.5 -> « 2,5 », 1250 -> « 1 250 »."""
+    q = round(float(q or 0), 3)
+    if abs(q - round(q)) < 1e-9:
+        return fmt(round(q))
+    return f"{q:,.3f}".rstrip("0").rstrip(".").replace(",", " ").replace(".", ",")
+
+
+def _like(mot):
+    return "%" + mot.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
+
+
+def _texte(valeur, maxi=200):
+    return str(valeur or "").strip()[:maxi]
+
+
+# ---------------------------------------------------------------- base
+class Base:
+    def __init__(self, chemin="stock.db", exiger_connexion=False, licence=None):
+        """exiger_connexion=True : aucune action sans utilisateur connecté (mode de l'application).
+        False : accès libre, utilisé par les tests et les scripts."""
+        self.chemin = chemin
+        self.user = None
+        self.licence = licence  # None = pas de contrôle de licence (tests, scripts)
+        self.exiger_connexion = exiger_connexion
+        self.cx = sqlite3.connect(chemin)
+        self.cx.row_factory = sqlite3.Row
+        self.cx.create_function("sa", 1, sans_accents, deterministic=True)
+        self.cx.execute("PRAGMA foreign_keys=ON")
+        self.cx.execute("PRAGMA busy_timeout=5000")
+        nouvelle = not self._q("SELECT name FROM sqlite_master WHERE type='table' AND name='parametres'")
+        self.cx.executescript(SCHEMA)
+        with self.cx:
+            if nouvelle:
+                self._poser("logiciel", CODE_LOGICIEL)
+                self._poser("cree_le", maintenant())
+            if not self._q("SELECT 1 FROM unites LIMIT 1"):
+                self.cx.executemany("INSERT INTO unites(code, nom, decimale) VALUES (?,?,?)", UNITES_DEFAUT)
+            self._poser("version", VERSION)
+
+    def fermer(self):
+        self.cx.close()
+
+    def _q(self, sql, args=()):
+        return self.cx.execute(sql, args).fetchall()
+
+    def _un(self, sql, args=()):
+        r = self.cx.execute(sql, args).fetchone()
+        return r
+
+    def _poser(self, cle, valeur):
+        self.cx.execute("INSERT INTO parametres(cle, valeur) VALUES (?,?) ON CONFLICT(cle) DO UPDATE SET valeur=excluded.valeur",
+                        (cle, str(valeur)))
+
+    def _lire(self, cle, defaut=""):
+        r = self._un("SELECT valeur FROM parametres WHERE cle=?", (cle,))
+        return r["valeur"] if r else defaut
+
+    # ================================================================ utilisateurs, droits, journal, licence
+    def a_droit(self, droit):
+        if self.user is None:
+            return not self.exiger_connexion
+        return droit in droits.DROITS.get(self.user["role"], ())
+
+    def etat_licence(self):
+        """Essai / licence / essai terminé, pour l'affichage (visible dès l'écran de connexion)."""
+        if self.licence is None:
+            return {"mode": "libre", "jours": None, "client": "", "raison": "", "code": "", "message": ""}
+        return self.licence.etat()
+
+    def activer_licence(self, cle):
+        """Active la licence achetée (clé liée au code de CE PC)."""
+        if self.licence is None:
+            raise ValueError("Ce mode de fonctionnement n'utilise pas de licence.")
+        etat = self.licence.activer(cle)
+        with self.cx:
+            self._journal("Licence activée", etat["client"])
+        return etat
+
+    def lecture_seule(self):
+        """Vrai quand l'essai est terminé sans licence : consultation, impression, export et sauvegarde seulement."""
+        return self.licence is not None and self.licence.bloque()
+
+    def _exiger(self, droit):
+        if not self.a_droit(droit):
+            if self.user is None:
+                raise DroitRefuse("Connectez-vous d'abord.")
+            raise DroitRefuse(
+                f"Action refusée : votre rôle ({droits.ROLES.get(self.user['role'], self.user['role'])}) n'a pas le droit de "
+                f"« {droits.PERMISSIONS.get(droit, droit)} »."
+            )
+        if self.licence is not None and not licence_module.est_lecture(droit):
+            self.licence.exiger_ecriture()  # essai terminé : consultation seulement
+
+    def _exiger_un(self, *droits_possibles):
+        """Exige l'un des droits (le premier possédé est contrôlé, licence comprise)."""
+        for d in droits_possibles:
+            if self.a_droit(d):
+                return self._exiger(d)
+        return self._exiger(droits_possibles[0])
+
+    def _nom_utilisateur(self):
+        return self.user["nom"] if self.user else ""
+
+    def _journal(self, action, detail=""):
+        """À appeler à l'intérieur de la transaction de l'opération journalisée : tout ou rien."""
+        self.cx.execute("INSERT INTO journal(horodatage, utilisateur, action, detail) VALUES (?,?,?,?)",
+                        (maintenant(), self._nom_utilisateur() or "—", action, str(detail)[:500]))
+
+    def liste_journal(self, recherche="", limite=SEUIL_JOURNAL):
+        self._exiger("journal.voir")
+        if recherche.strip():
+            mots = sans_accents(recherche).split()
+            where = " AND ".join("sa(utilisateur||' '||action||' '||detail) LIKE ? ESCAPE '\\'" for _ in mots)
+            return self._q(f"SELECT * FROM journal WHERE {where} ORDER BY id DESC LIMIT ?", [_like(m) for m in mots] + [limite])
+        return self._q("SELECT * FROM journal ORDER BY id DESC LIMIT ?", (limite,))
+
+    def aucun_utilisateur(self):
+        return self._un("SELECT COUNT(*) c FROM utilisateurs")["c"] == 0
+
+    @staticmethod
+    def _verifier_mdp(mdp):
+        if len(mdp or "") < droits.LONGUEUR_MIN_MDP:
+            raise ValueError(f"Le mot de passe doit contenir au moins {droits.LONGUEUR_MIN_MDP} caractères.")
+
+    def _poser_code_secours(self):
+        """Génère un nouveau code de secours (dans une transaction). Retourne le code en clair, une seule fois."""
+        code = droits.code_secours()
+        sel, emp = droits.hacher(code)
+        self._poser("secours_sel", sel)
+        self._poser("secours_hash", emp)
+        return code
+
+    def creer_premier_directeur(self, login, nom, mdp):
+        """Premier lancement : crée le compte directeur et retourne le code de secours (affiché une seule fois)."""
+        if not self.aucun_utilisateur():
+            raise ValueError("Des utilisateurs existent déjà.")
+        login, nom = (login or "").strip().lower(), (nom or "").strip()
+        if not login or not nom:
+            raise ValueError("Nom et identifiant sont obligatoires.")
+        self._verifier_mdp(mdp)
+        sel, emp = droits.hacher(mdp)
+        with self.cx:
+            uid = self.cx.execute("INSERT INTO utilisateurs(login, nom, role, sel, empreinte) VALUES (?,?,?,?,?)",
+                                  (login, nom, "directeur", sel, emp)).lastrowid
+            code = self._poser_code_secours()
+            self.user = {"id": uid, "login": login, "nom": nom, "role": "directeur"}
+            self._journal("Création du compte directeur", login)
+        return code
+
+    def connecter(self, login, mdp):
+        """Ouvre une session. 5 échecs consécutifs bloquent le compte 5 minutes."""
+        login = (login or "").strip().lower()
+        u = self._un("SELECT * FROM utilisateurs WHERE login=?", (login,))
+        heure = datetime.datetime.now()
+        if not u:
+            raise ValueError("Identifiant ou mot de passe incorrect.")
+        if u["verrou_jusqua"] and heure < datetime.datetime.fromisoformat(u["verrou_jusqua"]):
+            raise ValueError("Compte bloqué après plusieurs erreurs. Réessayez dans quelques minutes.")
+        if not u["actif"]:
+            raise ValueError("Ce compte est désactivé. Adressez-vous au directeur.")
+        if not droits.verifier(mdp or "", u["sel"], u["empreinte"]):
+            echecs = u["echecs"] + 1
+            verrou = (heure + datetime.timedelta(minutes=5)).isoformat() if echecs >= 5 else ""
+            with self.cx:
+                self.cx.execute("UPDATE utilisateurs SET echecs=?, verrou_jusqua=? WHERE id=?", (0 if verrou else echecs, verrou, u["id"]))
+                self._journal("Échec de connexion", login)
+            raise ValueError("Identifiant ou mot de passe incorrect.")
+        with self.cx:
+            self.cx.execute("UPDATE utilisateurs SET echecs=0, verrou_jusqua='' WHERE id=?", (u["id"],))
+            self.user = {"id": u["id"], "login": u["login"], "nom": u["nom"], "role": u["role"]}
+            self._journal("Connexion", u["login"])
+        return self.user
+
+    def deconnecter(self):
+        if self.user:
+            with self.cx:
+                self._journal("Déconnexion", self.user["login"])
+        self.user = None
+
+    def liste_utilisateurs(self):
+        self._exiger("utilisateurs.gerer")
+        return self._q("SELECT id, login, nom, role, actif, cree_le FROM utilisateurs ORDER BY nom")
+
+    def creer_utilisateur(self, login, nom, role, mdp):
+        self._exiger("utilisateurs.gerer")
+        login, nom = (login or "").strip().lower(), (nom or "").strip()
+        if not login or not nom:
+            raise ValueError("Nom et identifiant sont obligatoires.")
+        if role not in droits.ROLES:
+            raise ValueError("Rôle inconnu.")
+        self._verifier_mdp(mdp)
+        sel, emp = droits.hacher(mdp)
+        try:
+            with self.cx:
+                uid = self.cx.execute("INSERT INTO utilisateurs(login, nom, role, sel, empreinte) VALUES (?,?,?,?,?)",
+                                      (login, nom, role, sel, emp)).lastrowid
+                self._journal("Création d'utilisateur", f"{login} ({droits.ROLES[role]})")
+            return uid
+        except sqlite3.IntegrityError:
+            raise ValueError("Cet identifiant existe déjà.") from None
+
+    def _dernier_directeur(self, uid):
+        """Vrai si uid est le seul directeur actif (on ne doit jamais s'en priver)."""
+        autres = self._q("SELECT 1 FROM utilisateurs WHERE role='directeur' AND actif=1 AND id<>?", (uid,))
+        cible = self._un("SELECT role, actif FROM utilisateurs WHERE id=?", (uid,))
+        return bool(cible) and cible["role"] == "directeur" and cible["actif"] == 1 and not autres
+
+    def modifier_utilisateur(self, uid, role=None, actif=None, nom=None):
+        self._exiger("utilisateurs.gerer")
+        u = self._un("SELECT * FROM utilisateurs WHERE id=?", (uid,))
+        if not u:
+            raise ValueError("Utilisateur introuvable.")
+        role = u["role"] if role is None else role
+        actif = u["actif"] if actif is None else int(bool(actif))
+        nom = u["nom"] if nom is None else nom.strip()
+        if not nom:
+            raise ValueError("Le nom est obligatoire.")
+        if role not in droits.ROLES:
+            raise ValueError("Rôle inconnu.")
+        if (role != "directeur" or not actif) and self._dernier_directeur(uid):
+            raise ValueError("Il doit rester au moins un directeur actif.")
+        if self.user and uid == self.user["id"] and not actif:
+            raise ValueError("Vous ne pouvez pas désactiver votre propre compte.")
+        with self.cx:
+            self.cx.execute("UPDATE utilisateurs SET role=?, actif=?, nom=? WHERE id=?", (role, actif, nom, uid))
+            self._journal("Modification d'utilisateur", f"{u['login']} : {droits.ROLES[role]}, {'actif' if actif else 'désactivé'}")
+
+    def reinitialiser_mot_de_passe(self, uid, nouveau):
+        """Par le directeur, pour un employé qui a oublié son mot de passe."""
+        self._exiger("utilisateurs.gerer")
+        self._verifier_mdp(nouveau)
+        u = self._un("SELECT login FROM utilisateurs WHERE id=?", (uid,))
+        if not u:
+            raise ValueError("Utilisateur introuvable.")
+        sel, emp = droits.hacher(nouveau)
+        with self.cx:
+            self.cx.execute("UPDATE utilisateurs SET sel=?, empreinte=?, echecs=0, verrou_jusqua='' WHERE id=?", (sel, emp, uid))
+            self._journal("Réinitialisation de mot de passe", u["login"])
+
+    def changer_mon_mot_de_passe(self, ancien, nouveau):
+        if not self.user:
+            raise DroitRefuse("Connectez-vous d'abord.")
+        u = self._un("SELECT * FROM utilisateurs WHERE id=?", (self.user["id"],))
+        if not droits.verifier(ancien or "", u["sel"], u["empreinte"]):
+            raise ValueError("L'ancien mot de passe est incorrect.")
+        self._verifier_mdp(nouveau)
+        sel, emp = droits.hacher(nouveau)
+        with self.cx:
+            self.cx.execute("UPDATE utilisateurs SET sel=?, empreinte=? WHERE id=?", (sel, emp, u["id"]))
+            self._journal("Changement de mot de passe", u["login"])
+
+    def renouveler_code_secours(self):
+        self._exiger("utilisateurs.gerer")
+        with self.cx:
+            code = self._poser_code_secours()
+            self._journal("Nouveau code de secours")
+        return code
+
+    def reinitialiser_avec_code(self, code, login, nouveau):
+        """Mot de passe de directeur oublié : le code de secours permet d'en définir un nouveau.
+        Le code est à usage unique : un nouveau est retourné (à conserver)."""
+        login = (login or "").strip().lower()
+        sel_s, hash_s = self._lire("secours_sel"), self._lire("secours_hash")
+        u = self._un("SELECT * FROM utilisateurs WHERE login=? AND role='directeur' AND actif=1", (login,))
+        if not hash_s or not u or not droits.verifier((code or "").strip().upper(), sel_s, hash_s):
+            raise ValueError("Code de secours ou identifiant du directeur incorrect.")
+        self._verifier_mdp(nouveau)
+        sel, emp = droits.hacher(nouveau)
+        with self.cx:
+            self.cx.execute("UPDATE utilisateurs SET sel=?, empreinte=?, echecs=0, verrou_jusqua='' WHERE id=?", (sel, emp, u["id"]))
+            nouveau_code = self._poser_code_secours()
+            self._journal("Mot de passe réinitialisé par code de secours", login)
+        return nouveau_code
+
+    def reinitialiser_par_code_editeur(self, code_reset, login, nouveau):
+        """Dernier recours (mot de passe ET code de secours perdus) : code maître à usage unique fabriqué par NEXORA pour
+        CE PC. Redonne la main au directeur sans toucher aux données, et retourne un nouveau code de secours."""
+        if self.licence is None:
+            raise ValueError("Cette fonction n'est disponible que sur le logiciel installé.")
+        login = (login or "").strip().lower()
+        info = self.licence.verifier_reset(code_reset)  # ValueError si invalide ou établi pour un autre PC
+        marque = "reset_editeur_" + info["jeton"]
+        if self._lire(marque):
+            raise ValueError("Ce code de réinitialisation a déjà été utilisé. Demandez-en un nouveau à NEXORA.")
+        u = self._un("SELECT * FROM utilisateurs WHERE login=? AND role='directeur'", (login,))
+        if not u:
+            raise ValueError("Aucun directeur ne porte cet identifiant sur ce logiciel.")
+        self._verifier_mdp(nouveau)
+        sel, emp = droits.hacher(nouveau)
+        with self.cx:
+            self.cx.execute("UPDATE utilisateurs SET sel=?, empreinte=?, actif=1, echecs=0, verrou_jusqua='' WHERE id=?", (sel, emp, u["id"]))
+            self._poser(marque, "1")
+            nouveau_code = self._poser_code_secours()
+            self._journal("Réinitialisation par code maître de l'éditeur", login)
+        return nouveau_code
+
+    # ================================================================ paramètres
+    def parametres(self):
+        valeurs = {cle: "" for cle, _ in CHAMPS_ENTREPRISE}
+        valeurs.update(OPTIONS_DEFAUT)
+        for r in self._q("SELECT cle, valeur FROM parametres"):
+            if r["cle"] in valeurs:
+                valeurs[r["cle"]] = r["valeur"]
+        return valeurs
+
+    def devise(self):
+        return self.parametres()["devise"] or DEVISE_DEFAUT
+
+    def identite_publique(self):
+        """Ce qui s'affiche sur l'écran de connexion, avant toute identification."""
+        p = self.parametres()
+        return {cle: p[cle] for cle in ("nom", "adresse", "telephone", "email", "pied_page")}
+
+    def enregistrer_parametres(self, valeurs):
+        self._exiger("parametres.ecrire")
+        cles = [c for c, _ in CHAMPS_ENTREPRISE] + list(OPTIONS_DEFAUT)
+        if "stock_negatif" in valeurs and str(valeurs["stock_negatif"]) not in ("0", "1"):
+            raise ValueError("Option « stock négatif » invalide.")
+        if "jours_dormant" in valeurs:
+            j = nombre_import(valeurs["jours_dormant"], 90)
+            if j < 7 or j > 3650 or j != int(j):
+                raise ValueError("Le délai « article dormant » doit être un nombre de jours entre 7 et 3650.")
+            valeurs = dict(valeurs, jours_dormant=str(int(j)))
+        with self.cx:
+            for cle in cles:
+                if cle in valeurs:
+                    self._poser(cle, str(valeurs[cle]).strip())
+            self._journal("Paramètres modifiés")
+
+    def premiere_configuration_faite(self):
+        return self._lire("configuration_initiale") == "1"
+
+    def configuration_initiale(self, nom_entreprise, nb_magasins, nb_depots, pack_materiaux=True, activite=""):
+        """Premier lancement : nom de l'entreprise, création des magasins et dépôts, pack de familles (facultatif)."""
+        self._exiger("parametres.ecrire")
+        nb_magasins, nb_depots = int(nb_magasins), int(nb_depots)
+        if not (nom_entreprise or "").strip():
+            raise ValueError("Le nom de l'entreprise est obligatoire.")
+        if nb_magasins < 0 or nb_depots < 0 or nb_magasins + nb_depots < 1 or nb_magasins + nb_depots > 50:
+            raise ValueError("Il faut au moins un magasin ou un dépôt (50 au maximum).")
+        with self.cx:
+            self._poser("nom", nom_entreprise.strip())
+            if activite:
+                self._poser("activite", activite.strip())
+            existants = self._un("SELECT COUNT(*) c FROM depots")["c"]
+            if not existants:
+                for i in range(1, nb_magasins + 1):
+                    self.cx.execute("INSERT INTO depots(code, nom, genre) VALUES (?,?, 'magasin')", (f"M{i}", f"Magasin {i}"))
+                for i in range(1, nb_depots + 1):
+                    self.cx.execute("INSERT INTO depots(code, nom, genre) VALUES (?,?, 'depot')", (f"D{i}", f"Dépôt {i}"))
+            if pack_materiaux:
+                self._charger_pack(PACK_MATERIAUX)
+            self._poser("configuration_initiale", "1")
+            self._journal("Configuration initiale", f"{nb_magasins} magasin(s), {nb_depots} dépôt(s)")
+
+    def _charger_pack(self, pack):
+        for famille, sous in pack.items():
+            fid = self._famille_id(famille, 0, creer=True)
+            for s in sous:
+                self._famille_id(s, fid, creer=True)
+
+    # ================================================================ magasins et dépôts
+    def liste_depots(self, actifs_seulement=True):
+        sql = "SELECT * FROM depots" + (" WHERE actif=1" if actifs_seulement else "") + " ORDER BY genre DESC, length(code), code"
+        return self._q(sql)  # magasins d'abord, puis dépôts
+
+    def depot(self, depot_id):
+        d = self._un("SELECT * FROM depots WHERE id=?", (depot_id,))
+        if not d:
+            raise ValueError("Magasin ou dépôt introuvable.")
+        return d
+
+    def _depot_actif(self, depot_id, role="L'emplacement"):
+        d = self._un("SELECT * FROM depots WHERE id=?", (depot_id,))
+        if not d:
+            raise ValueError(f"{role} est obligatoire.")
+        if not d["actif"]:
+            raise ValueError(f"{role} « {d['nom']} » est désactivé.")
+        return d
+
+    def _code_depot_libre(self, genre):
+        lettre = "M" if genre == "magasin" else "D"
+        codes = {r["code"].upper() for r in self._q("SELECT code FROM depots")}
+        i = 1
+        while f"{lettre}{i}" in codes:
+            i += 1
+        return f"{lettre}{i}"
+
+    def ajouter_depot(self, nom, genre, code="", adresse="", responsable="", telephone=""):
+        self._exiger("depots.gerer")
+        nom, code = _texte(nom, 80), _texte(code, 12).upper()
+        if not nom:
+            raise ValueError("Le nom est obligatoire.")
+        if genre not in GENRES_DEPOT:
+            raise ValueError("Choisissez « Magasin » ou « Dépôt ».")
+        code = code or self._code_depot_libre(genre)
+        try:
+            with self.cx:
+                did = self.cx.execute("INSERT INTO depots(code, nom, genre, adresse, responsable, telephone) VALUES (?,?,?,?,?,?)",
+                                      (code, nom, genre, _texte(adresse), _texte(responsable, 80), _texte(telephone, 40))).lastrowid
+                self._journal("Emplacement créé", f"{code} — {nom} ({GENRES_DEPOT[genre]})")
+            return did
+        except sqlite3.IntegrityError:
+            raise ValueError("Ce nom ou ce code d'emplacement existe déjà.") from None
+
+    def modifier_depot(self, depot_id, nom, genre, code, adresse="", responsable="", telephone=""):
+        self._exiger("depots.gerer")
+        self.depot(depot_id)
+        nom, code = _texte(nom, 80), _texte(code, 12).upper()
+        if not nom or not code:
+            raise ValueError("Le nom et le code sont obligatoires.")
+        if genre not in GENRES_DEPOT:
+            raise ValueError("Choisissez « Magasin » ou « Dépôt ».")
+        try:
+            with self.cx:
+                self.cx.execute("UPDATE depots SET nom=?, genre=?, code=?, adresse=?, responsable=?, telephone=? WHERE id=?",
+                                (nom, genre, code, _texte(adresse), _texte(responsable, 80), _texte(telephone, 40), depot_id))
+                self._journal("Emplacement modifié", f"{code} — {nom}")
+        except sqlite3.IntegrityError:
+            raise ValueError("Ce nom ou ce code d'emplacement existe déjà.") from None
+
+    def activer_depot(self, depot_id, actif):
+        self._exiger("depots.gerer")
+        d = self.depot(depot_id)
+        if not actif:
+            reste = self._un("SELECT COUNT(*) c FROM stocks WHERE depot_id=? AND ABS(quantite) > ?", (depot_id, EPS))["c"]
+            if reste:
+                raise ValueError(f"« {d['nom']} » contient encore {reste} article(s) en stock : transférez-les avant de le désactiver.")
+            if self._un("SELECT 1 FROM inventaires WHERE depot_id=? AND statut='en_cours'", (depot_id,)):
+                raise ValueError("Un inventaire est en cours sur cet emplacement.")
+        with self.cx:
+            self.cx.execute("UPDATE depots SET actif=? WHERE id=?", (int(bool(actif)), depot_id))
+            self._journal("Emplacement " + ("réactivé" if actif else "désactivé"), d["nom"])
+
+    # ================================================================ familles et unités
+    def liste_familles(self):
+        """[{id, nom, parent_id, chemin}] trié : chaque famille suivie de ses sous-familles."""
+        lignes = self._q("SELECT * FROM familles ORDER BY nom COLLATE NOCASE")
+        racines = [l for l in lignes if l["parent_id"] == 0]
+        res = []
+        for r in racines:
+            res.append({"id": r["id"], "nom": r["nom"], "parent_id": 0, "chemin": r["nom"]})
+            for e in lignes:
+                if e["parent_id"] == r["id"]:
+                    res.append({"id": e["id"], "nom": e["nom"], "parent_id": r["id"], "chemin": f"{r['nom']} › {e['nom']}"})
+        return res
+
+    def _chemins_familles(self):
+        return {f["id"]: f["chemin"] for f in self.liste_familles()}
+
+    def _ids_famille(self, famille_id):
+        return [famille_id] + [r["id"] for r in self._q("SELECT id FROM familles WHERE parent_id=?", (famille_id,))]
+
+    def _famille_id(self, nom, parent_id=0, creer=False):
+        nom = _texte(nom, 80)
+        if not nom:
+            return None
+        r = self._un("SELECT id FROM familles WHERE parent_id=? AND nom=? COLLATE NOCASE", (parent_id, nom))
+        if r:
+            return r["id"]
+        cle = sans_accents(nom)
+        for f in self._q("SELECT id, nom FROM familles WHERE parent_id=?", (parent_id,)):
+            if sans_accents(f["nom"]) == cle:
+                return f["id"]
+        if not creer:
+            return None
+        return self.cx.execute("INSERT INTO familles(nom, parent_id) VALUES (?,?)", (nom, parent_id)).lastrowid
+
+    def ajouter_famille(self, nom, parent_id=0):
+        self._exiger("articles.ecrire")
+        nom = _texte(nom, 80)
+        if not nom:
+            raise ValueError("Le nom de la famille est obligatoire.")
+        if parent_id:
+            p = self._un("SELECT parent_id FROM familles WHERE id=?", (parent_id,))
+            if not p:
+                raise ValueError("Famille parente introuvable.")
+            if p["parent_id"]:
+                raise ValueError("Deux niveaux seulement : famille, puis sous-famille.")
+        if self._famille_id(nom, parent_id):
+            raise ValueError("Cette famille existe déjà.")
+        with self.cx:
+            fid = self._famille_id(nom, parent_id, creer=True)
+            self._journal("Famille créée", nom)
+        return fid
+
+    def renommer_famille(self, famille_id, nom):
+        self._exiger("articles.ecrire")
+        nom = _texte(nom, 80)
+        f = self._un("SELECT * FROM familles WHERE id=?", (famille_id,))
+        if not f or not nom:
+            raise ValueError("Famille introuvable ou nom vide.")
+        try:
+            with self.cx:
+                self.cx.execute("UPDATE familles SET nom=? WHERE id=?", (nom, famille_id))
+                self._journal("Famille renommée", f"{f['nom']} → {nom}")
+        except sqlite3.IntegrityError:
+            raise ValueError("Une famille porte déjà ce nom.") from None
+
+    def supprimer_famille(self, famille_id):
+        self._exiger("articles.ecrire")
+        ids = self._ids_famille(famille_id)
+        n = self._un(f"SELECT COUNT(*) c FROM articles WHERE famille_id IN ({','.join('?' * len(ids))})", ids)["c"]
+        if n:
+            raise ValueError(f"Cette famille contient {n} article(s) : changez-les de famille avant de la supprimer.")
+        f = self._un("SELECT nom FROM familles WHERE id=?", (famille_id,))
+        with self.cx:
+            self.cx.execute(f"DELETE FROM familles WHERE id IN ({','.join('?' * len(ids))})", ids)
+            self._journal("Famille supprimée", f["nom"] if f else "")
+
+    def liste_unites(self):
+        return self._q("SELECT * FROM unites ORDER BY nom COLLATE NOCASE")
+
+    def _unite(self, unite_id):
+        u = self._un("SELECT * FROM unites WHERE id=?", (unite_id,))
+        if not u:
+            raise ValueError("Unité introuvable.")
+        return u
+
+    def trouver_unite(self, texte):
+        """Retrouve une unité par son code ou son nom (« sac », « Sacs », « tonnes », « m³ »…). None si inconnue."""
+        t = sans_accents(texte).strip().rstrip(".")
+        if not t:
+            return None
+        t = t.replace("³", "3").replace("²", "2")
+        synonymes = {"piece": "pce", "pieces": "pce", "pc": "pce", "pcs": "pce", "u": "pce", "unite": "pce", "tonne": "t",
+                     "tonnes": "t", "ml": "m", "metre": "m", "metres": "m", "mtr": "m", "metre cube": "m3", "litre": "l",
+                     "litres": "l", "kilo": "kg", "kilos": "kg", "kilogramme": "kg", "rouleaux": "rouleau", "rlx": "rouleau",
+                     "rlx.": "rouleau", "sacs": "sac", "br": "barre", "ctn": "carton", "pqt": "paquet", "bte": "boite",
+                     "m cube": "m3", "metre carre": "m2", "voyages": "voyage", "camion": "voyage"}
+        t = synonymes.get(t, t)
+        for u in self.liste_unites():
+            if t in (sans_accents(u["code"]), sans_accents(u["nom"]), sans_accents(u["code"]) + "s", sans_accents(u["nom"]) + "s"):
+                return u
+        return None
+
+    def ajouter_unite(self, code, nom, decimale=False):
+        self._exiger("articles.ecrire")
+        code, nom = _texte(code, 12).lower(), _texte(nom, 40)
+        if not code or not nom:
+            raise ValueError("Le code et le nom de l'unité sont obligatoires.")
+        try:
+            with self.cx:
+                uid = self.cx.execute("INSERT INTO unites(code, nom, decimale) VALUES (?,?,?)", (code, nom, int(bool(decimale)))).lastrowid
+                self._journal("Unité créée", f"{code} — {nom}")
+            return uid
+        except sqlite3.IntegrityError:
+            raise ValueError("Ce code d'unité existe déjà.") from None
+
+    def modifier_unite(self, unite_id, nom, decimale):
+        self._exiger("articles.ecrire")
+        u = self._unite(unite_id)
+        nom = _texte(nom, 40)
+        if not nom:
+            raise ValueError("Le nom de l'unité est obligatoire.")
+        if u["decimale"] and not decimale:
+            frac = self._un("""SELECT COUNT(*) c FROM stocks s JOIN articles a ON a.id=s.article_id
+                               WHERE a.unite_id=? AND ABS(s.quantite - ROUND(s.quantite)) > 1e-9""", (unite_id,))["c"]
+            if frac:
+                raise ValueError("Des articles de cette unité ont des quantités à virgule : impossible de refuser les décimales.")
+        with self.cx:
+            self.cx.execute("UPDATE unites SET nom=?, decimale=? WHERE id=?", (nom, int(bool(decimale)), unite_id))
+            self._journal("Unité modifiée", f"{u['code']} — {nom}")
+
+    def supprimer_unite(self, unite_id):
+        self._exiger("articles.ecrire")
+        u = self._unite(unite_id)
+        if self._un("SELECT 1 FROM articles WHERE unite_id=? LIMIT 1", (unite_id,)):
+            raise ValueError("Cette unité est utilisée par des articles.")
+        with self.cx:
+            self.cx.execute("DELETE FROM unites WHERE id=?", (unite_id,))
+            self._journal("Unité supprimée", u["code"])
+
+    # ================================================================ fournisseurs
+    def liste_fournisseurs(self, recherche="", actifs_seulement=True):
+        self._exiger("fournisseurs.voir")
+        where, args = (["actif=1"] if actifs_seulement else []), []
+        for mot in sans_accents(recherche).split():
+            where.append("sa(nom||' '||telephone||' '||adresse) LIKE ? ESCAPE '\\'")
+            args.append(_like(mot))
+        sql = "SELECT * FROM fournisseurs" + (" WHERE " + " AND ".join(where) if where else "") + " ORDER BY nom COLLATE NOCASE"
+        return self._q(sql, args)
+
+    def _valider_fournisseur(self, nom, telephone, email, adresse, ifu, note):
+        nom = _texte(nom, 120)
+        if not nom:
+            raise ValueError("Le nom du fournisseur est obligatoire.")
+        return (nom, _texte(telephone, 60), _texte(email, 120), _texte(adresse), _texte(ifu, 40), _texte(note, 500))
+
+    def ajouter_fournisseur(self, nom, telephone="", email="", adresse="", ifu="", note=""):
+        self._exiger("fournisseurs.ecrire")
+        v = self._valider_fournisseur(nom, telephone, email, adresse, ifu, note)
+        try:
+            with self.cx:
+                fid = self.cx.execute("INSERT INTO fournisseurs(nom, telephone, email, adresse, ifu, note) VALUES (?,?,?,?,?,?)", v).lastrowid
+                self._journal("Fournisseur créé", v[0])
+            return fid
+        except sqlite3.IntegrityError:
+            raise ValueError("Un fournisseur porte déjà ce nom.") from None
+
+    def modifier_fournisseur(self, fid, nom, telephone="", email="", adresse="", ifu="", note=""):
+        self._exiger("fournisseurs.ecrire")
+        v = self._valider_fournisseur(nom, telephone, email, adresse, ifu, note)
+        if not self._un("SELECT 1 FROM fournisseurs WHERE id=?", (fid,)):
+            raise ValueError("Fournisseur introuvable.")
+        try:
+            with self.cx:
+                self.cx.execute("UPDATE fournisseurs SET nom=?, telephone=?, email=?, adresse=?, ifu=?, note=? WHERE id=?", v + (fid,))
+                self._journal("Fournisseur modifié", v[0])
+        except sqlite3.IntegrityError:
+            raise ValueError("Un fournisseur porte déjà ce nom.") from None
+
+    def activer_fournisseur(self, fid, actif):
+        self._exiger("fournisseurs.ecrire")
+        f = self._un("SELECT nom FROM fournisseurs WHERE id=?", (fid,))
+        if not f:
+            raise ValueError("Fournisseur introuvable.")
+        with self.cx:
+            self.cx.execute("UPDATE fournisseurs SET actif=? WHERE id=?", (int(bool(actif)), fid))
+            self._journal("Fournisseur " + ("réactivé" if actif else "désactivé"), f["nom"])
+
+    def _fournisseur_id(self, nom, creer=False):
+        nom = _texte(nom, 120)
+        if not nom:
+            return None
+        r = self._un("SELECT id FROM fournisseurs WHERE nom=? COLLATE NOCASE", (nom,))
+        if r:
+            return r["id"]
+        if not creer:
+            return None
+        return self.cx.execute("INSERT INTO fournisseurs(nom) VALUES (?)", (nom,)).lastrowid
+
+    def importer_fournisseurs(self, lignes):
+        """lignes : [{nom, telephone, email, adresse, ifu, note}]. Un nom déjà présent est ignoré."""
+        self._exiger("import.faire")
+        self._exiger("fournisseurs.ecrire")
+        ok, ignores, erreurs = 0, 0, []
+        with self.cx:
+            for n, l in enumerate(lignes, start=2):
+                try:
+                    v = self._valider_fournisseur(l.get("nom"), l.get("telephone"), l.get("email"), l.get("adresse"), l.get("ifu"), l.get("note"))
+                except ValueError as e:
+                    erreurs.append((n, str(e)))
+                    continue
+                if self._fournisseur_id(v[0]):
+                    ignores += 1
+                    continue
+                self.cx.execute("INSERT INTO fournisseurs(nom, telephone, email, adresse, ifu, note) VALUES (?,?,?,?,?,?)", v)
+                ok += 1
+            self._journal("Import de fournisseurs", f"{ok} importé(s), {ignores} déjà présent(s), {len(erreurs)} erreur(s)")
+        return {"ok": ok, "ignores": ignores, "erreurs": erreurs}
+
+    # ================================================================ articles
+    def _reference_libre(self):
+        r = self._un("SELECT reference FROM articles WHERE reference LIKE 'ART-%' ORDER BY reference DESC LIMIT 1")
+        n = 0
+        if r:
+            try:
+                n = int(r["reference"][4:])
+            except ValueError:
+                n = self._un("SELECT COUNT(*) c FROM articles")["c"]
+        while True:
+            n += 1
+            ref = f"ART-{n:05d}"
+            if not self._un("SELECT 1 FROM articles WHERE reference=?", (ref,)):
+                return ref
+
+    def _valider_article(self, champs, existant=None):
+        """Contrôle et normalise les champs d'une fiche article. Retourne un dict prêt pour la base."""
+        a = dict(existant) if existant else {
+            "reference": "", "designation": "", "famille_id": None, "marque": "", "dimension": "", "unite_id": None,
+            "colis_nom": "", "colis_qte": 0, "code_barres": "", "seuil": 0, "prix_achat": 0, "cump": 0, "prix_vente": 0,
+            "fournisseur_id": None, "note": ""}
+        for cle in ("reference", "designation", "marque", "dimension", "colis_nom", "code_barres", "note"):
+            if cle in champs:
+                a[cle] = _texte(champs[cle], 500 if cle == "note" else 160)
+        if "reference" in a:
+            a["reference"] = a["reference"].upper()
+        if not a.get("designation"):
+            raise ValueError("La désignation de l'article est obligatoire.")
+        for cle in ("famille_id", "fournisseur_id"):
+            if cle in champs:
+                a[cle] = champs[cle] or None
+        if a.get("famille_id") and not self._un("SELECT 1 FROM familles WHERE id=?", (a["famille_id"],)):
+            raise ValueError("Famille introuvable.")
+        if a.get("fournisseur_id") and not self._un("SELECT 1 FROM fournisseurs WHERE id=?", (a["fournisseur_id"],)):
+            raise ValueError("Fournisseur introuvable.")
+        if "unite_id" in champs:
+            a["unite_id"] = champs["unite_id"]
+        if not a.get("unite_id"):
+            raise ValueError("L'unité de l'article est obligatoire.")
+        unite = self._unite(a["unite_id"])
+        for cle in ("colis_qte", "seuil", "prix_achat", "prix_vente"):
+            if cle in champs:
+                v = nombre_import(champs[cle], 0)
+                if v < 0:
+                    raise ValueError("Les quantités et les prix ne peuvent pas être négatifs.")
+                a[cle] = v
+        if a.get("colis_qte") and not unite["decimale"] and a["colis_qte"] != int(a["colis_qte"]):
+            raise ValueError(f"Le conditionnement doit être un nombre entier de « {unite['nom']} ».")
+        if a.get("colis_qte") and not a.get("colis_nom"):
+            a["colis_nom"] = "Colis"
+        if not a.get("colis_qte"):
+            a["colis_qte"], a["colis_nom"] = 0, ""
+        if a.get("seuil") and not unite["decimale"] and a["seuil"] != int(a["seuil"]):
+            raise ValueError(f"Le stock minimum doit être un nombre entier de « {unite['nom']} ».")
+        if a.get("code_barres"):
+            autre = self._un("SELECT reference FROM articles WHERE code_barres=? AND id<>?", (a["code_barres"], a.get("id") or 0))
+            if autre:
+                raise ValueError(f"Ce code-barres est déjà celui de l'article {autre['reference']}.")
+        return a
+
+    def ajouter_article(self, designation, unite_id, reference="", famille_id=None, marque="", dimension="", colis_nom="",
+                        colis_qte=0, code_barres="", seuil=0, prix_achat=0, prix_vente=0, fournisseur_id=None, note=""):
+        self._exiger("articles.ecrire")
+        if (nombre_import(prix_achat) or nombre_import(prix_vente)) and not self.a_droit("prix.ecrire"):
+            raise DroitRefuse("Votre rôle ne permet pas de fixer les prix : laissez-les vides.")
+        champs = dict(designation=designation, unite_id=unite_id, reference=reference, famille_id=famille_id, marque=marque,
+                      dimension=dimension, colis_nom=colis_nom, colis_qte=colis_qte, code_barres=code_barres, seuil=seuil,
+                      prix_achat=prix_achat, prix_vente=prix_vente, fournisseur_id=fournisseur_id, note=note)
+        with self.cx:
+            a = self._valider_article(champs)
+            a["reference"] = a.get("reference") or self._reference_libre()
+            if self._un("SELECT 1 FROM articles WHERE reference=?", (a["reference"],)):
+                raise ValueError(f"La référence « {a['reference']} » existe déjà.")
+            a["cump"] = a.get("prix_achat", 0)
+            cols = ["reference", "designation", "famille_id", "marque", "dimension", "unite_id", "colis_nom", "colis_qte",
+                    "code_barres", "seuil", "prix_achat", "cump", "prix_vente", "fournisseur_id", "note"]
+            aid = self.cx.execute(f"INSERT INTO articles({','.join(cols)}) VALUES ({','.join('?' * len(cols))})",
+                                  [a.get(c) for c in cols]).lastrowid
+            self._journal("Article créé", f"{a['reference']} — {a['designation']}")
+        return aid
+
+    def modifier_article(self, article_id, **champs):
+        self._exiger("articles.ecrire")
+        ex = self._un("SELECT * FROM articles WHERE id=?", (article_id,))
+        if not ex:
+            raise ValueError("Article introuvable.")
+        ex = dict(ex)
+        if any(k in champs for k in ("prix_achat", "prix_vente")):
+            if not self.a_droit("prix.ecrire") and any(
+                    abs(nombre_import(champs[k], 0) - ex[k]) > EPS for k in ("prix_achat", "prix_vente") if k in champs):
+                raise DroitRefuse("Votre rôle ne permet pas de modifier les prix.")
+        if "unite_id" in champs and champs["unite_id"] != ex["unite_id"]:
+            if self._un("SELECT 1 FROM mouvements WHERE article_id=? LIMIT 1", (article_id,)):
+                raise ValueError("L'unité ne peut plus changer : cet article a déjà des mouvements de stock.")
+        a = self._valider_article(champs, ex)
+        if not a.get("reference"):
+            raise ValueError("La référence est obligatoire.")
+        if self._un("SELECT 1 FROM articles WHERE reference=? AND id<>?", (a["reference"], article_id)):
+            raise ValueError(f"La référence « {a['reference']} » existe déjà.")
+        if ex["cump"] == 0 and a.get("prix_achat") and not self._stock_total(article_id):
+            a["cump"] = a["prix_achat"]  # tant qu'il n'y a pas de stock, le coût suit le prix d'achat
+        cols = ["reference", "designation", "famille_id", "marque", "dimension", "unite_id", "colis_nom", "colis_qte",
+                "code_barres", "seuil", "prix_achat", "cump", "prix_vente", "fournisseur_id", "note"]
+        with self.cx:
+            self.cx.execute(f"UPDATE articles SET {','.join(c + '=?' for c in cols)} WHERE id=?", [a.get(c) for c in cols] + [article_id])
+            self._journal("Article modifié", f"{a['reference']} — {a['designation']}")
+
+    def activer_article(self, article_id, actif):
+        self._exiger("articles.ecrire")
+        a = self.article(article_id)
+        if not actif and abs(a["total"]) > EPS:
+            raise ValueError(f"« {a['designation']} » a encore {fmt_qte(a['total'])} {a['unite']} en stock : "
+                             "sortez ou ajustez ce stock avant de désactiver l'article.")
+        with self.cx:
+            self.cx.execute("UPDATE articles SET actif=? WHERE id=?", (int(bool(actif)), article_id))
+            self._journal("Article " + ("réactivé" if actif else "désactivé"), a["reference"])
+
+    def supprimer_article(self, article_id):
+        """Seulement pour un article créé par erreur, sans aucun mouvement ni inventaire."""
+        self._exiger("articles.ecrire")
+        a = self.article(article_id)
+        if self._un("SELECT 1 FROM mouvements WHERE article_id=? LIMIT 1", (article_id,)) or \
+                self._un("SELECT 1 FROM lignes_inventaire WHERE article_id=? LIMIT 1", (article_id,)):
+            raise ValueError("Cet article a un historique : il ne peut pas être supprimé, seulement désactivé.")
+        with self.cx:
+            self.cx.execute("DELETE FROM stocks WHERE article_id=?", (article_id,))
+            self.cx.execute("DELETE FROM articles WHERE id=?", (article_id,))
+            self._journal("Article supprimé", f"{a['reference']} — {a['designation']}")
+
+    def _stock_total(self, article_id):
+        return self._un("SELECT COALESCE(SUM(quantite), 0) q FROM stocks WHERE article_id=?", (article_id,))["q"]
+
+    def _stock_depot(self, article_id, depot_id):
+        r = self._un("SELECT quantite FROM stocks WHERE article_id=? AND depot_id=?", (article_id, depot_id))
+        return r["quantite"] if r else 0.0
+
+    def _ligne_article(self, r, chemins, voir_prix):
+        d = dict(r)
+        d["famille"] = chemins.get(d.get("famille_id"), "")
+        d["quantite"] = d.get("quantite") or 0.0
+        d["total"] = d.get("total") or 0.0
+        if d["total"] <= EPS:
+            d["statut"] = "rupture"
+        elif d["seuil"] and d["total"] <= d["seuil"] + EPS:
+            d["statut"] = "alerte"
+        else:
+            d["statut"] = "ok"
+        if voir_prix:
+            d["valeur"] = max(d["quantite"], 0) * d["cump"]
+        else:
+            for cle in ("prix_achat", "cump"):
+                d[cle] = None
+            d["valeur"] = None
+        return d
+
+    def liste_articles(self, recherche="", famille_id=None, depot_id=None, filtre="", inclure_inactifs=False, limite=None):
+        """Articles avec leur quantité (dans l'emplacement choisi, ou au total) et leur statut (ok / alerte / rupture).
+        filtre : '' | 'alerte' (au minimum ou en dessous, ruptures comprises) | 'rupture' | 'en_stock'.
+        La recherche porte sur référence, désignation, dimension, marque et code-barres, sans accents ni majuscules."""
+        self._exiger("articles.voir")
+        where, args = [], []
+        qte = "(SELECT quantite FROM stocks s WHERE s.article_id=a.id AND s.depot_id=?)" if depot_id else \
+              "(SELECT SUM(quantite) FROM stocks s WHERE s.article_id=a.id)"
+        qargs = [depot_id] if depot_id else []
+        if not inclure_inactifs:
+            where.append("a.actif=1")
+        if famille_id:
+            ids = self._ids_famille(famille_id)
+            where.append(f"a.famille_id IN ({','.join('?' * len(ids))})")
+            args += ids
+        for mot in sans_accents(recherche).split():
+            where.append("sa(a.reference||' '||a.designation||' '||a.dimension||' '||a.marque||' '||a.code_barres) LIKE ? ESCAPE '\\'")
+            args.append(_like(mot))
+        sql = f"""SELECT a.*, u.code unite, u.nom unite_nom, u.decimale, f.nom fournisseur, COALESCE({qte}, 0) quantite,
+                         COALESCE((SELECT SUM(quantite) FROM stocks s WHERE s.article_id=a.id), 0) total
+                  FROM articles a JOIN unites u ON u.id=a.unite_id LEFT JOIN fournisseurs f ON f.id=a.fournisseur_id
+                  {'WHERE ' + ' AND '.join(where) if where else ''}
+                  ORDER BY a.designation COLLATE NOCASE, a.dimension"""
+        chemins, voir_prix = self._chemins_familles(), self.a_droit("prix.voir")
+        res = []
+        for r in self._q(sql, qargs + args):
+            d = self._ligne_article(r, chemins, voir_prix)
+            if filtre == "alerte" and d["statut"] == "ok":
+                continue
+            if filtre == "rupture" and d["quantite"] > EPS:
+                continue
+            if filtre == "en_stock" and d["quantite"] <= EPS:
+                continue
+            res.append(d)
+            if limite and len(res) >= limite:
+                break
+        return res
+
+    def article(self, article_id):
+        """Fiche complète : champs, unité, famille, total et quantités par emplacement."""
+        self._exiger("articles.voir")
+        r = self._un("""SELECT a.*, u.code unite, u.nom unite_nom, u.decimale, f.nom fournisseur,
+                               COALESCE((SELECT SUM(quantite) FROM stocks s WHERE s.article_id=a.id), 0) total,
+                               COALESCE((SELECT SUM(quantite) FROM stocks s WHERE s.article_id=a.id), 0) quantite
+                        FROM articles a JOIN unites u ON u.id=a.unite_id LEFT JOIN fournisseurs f ON f.id=a.fournisseur_id
+                        WHERE a.id=?""", (article_id,))
+        if not r:
+            raise ValueError("Article introuvable.")
+        d = self._ligne_article(r, self._chemins_familles(), self.a_droit("prix.voir"))
+        d["stocks"] = [dict(x) for x in self._q("""SELECT d.id depot_id, d.code, d.nom, d.genre, d.actif, COALESCE(s.quantite, 0) quantite
+                                                    FROM depots d LEFT JOIN stocks s ON s.depot_id=d.id AND s.article_id=?
+                                                    WHERE d.actif=1 OR ABS(COALESCE(s.quantite, 0)) > 1e-9
+                                                    ORDER BY d.genre DESC, length(d.code), d.code""", (article_id,))]
+        return d
+
+    def trouver_article(self, code):
+        """Recherche exacte par code-barres ou par référence (lecteur de codes-barres, saisie rapide). None sinon."""
+        self._exiger("articles.voir")
+        code = (code or "").strip()
+        if not code:
+            return None
+        r = self._un("SELECT id FROM articles WHERE actif=1 AND code_barres=? AND code_barres<>''", (code,)) or \
+            self._un("SELECT id FROM articles WHERE actif=1 AND reference=? COLLATE NOCASE", (code,))
+        return self.article(r["id"]) if r else None
+
+    def historique_article(self, article_id, depot_id=None, debut=None, fin=None, limite=2000):
+        """Mouvements d'un article (du plus récent au plus ancien), avec le bon d'origine."""
+        self._exiger("bons.voir")
+        where, args = ["m.article_id=?"], [article_id]
+        if depot_id:
+            where.append("m.depot_id=?")
+            args.append(depot_id)
+        if debut:
+            where.append("m.date>=?")
+            args.append(debut)
+        if fin:
+            where.append("m.date<=?")
+            args.append(fin)
+        return [dict(r) for r in self._q(f"""
+            SELECT m.*, b.numero, b.genre, b.motif, b.tiers, b.annule, d.nom depot, f.nom fournisseur
+            FROM mouvements m JOIN bons b ON b.id=m.bon_id JOIN depots d ON d.id=m.depot_id
+            LEFT JOIN fournisseurs f ON f.id=b.fournisseur_id
+            WHERE {' AND '.join(where)} ORDER BY m.date DESC, m.id DESC LIMIT ?""", args + [limite])]
+
+    # ---------------------------------------------------------------- import d'articles
+    def importer_articles(self, lignes, depot_id=None, mettre_a_jour=False):
+        """Importe une liste d'articles (venue d'Excel). Clés reconnues par ligne :
+        reference, designation, famille, sous_famille, marque, dimension, unite, colis_nom, colis_qte, code_barres,
+        seuil, prix_achat, prix_vente, fournisseur, note, stock (quantité initiale, rangée dans depot_id), et
+        « stock@<id d'emplacement> » pour des quantités par magasin ou dépôt.
+        - Pas de référence : une référence ART-00001… est attribuée.
+        - Référence déjà présente : ignorée (ou mise à jour si mettre_a_jour, sans toucher au stock).
+        - Famille, sous-famille, unité et fournisseur inconnus sont créés.
+        - Les quantités initiales forment UN bon d'entrée « Stock initial » par emplacement, valorisé au prix d'achat."""
+        self._exiger("import.faire")
+        self._exiger("articles.ecrire")
+        voir_prix = self.a_droit("prix.ecrire")
+        if depot_id:
+            self._depot_actif(depot_id, "L'emplacement du stock initial")
+        ok, maj, ignores, erreurs = 0, 0, 0, []
+        stocks_initiaux = {}  # depot_id -> [lignes]
+        cols = ["reference", "designation", "famille_id", "marque", "dimension", "unite_id", "colis_nom", "colis_qte",
+                "code_barres", "seuil", "prix_achat", "cump", "prix_vente", "fournisseur_id", "note"]
+        with self.cx:
+            if not self.cx.in_transaction:
+                self.cx.execute("BEGIN")  # tout l'import dans une seule transaction (rapide), une étape de retour par ligne
+            for n, l in enumerate(lignes, start=2):  # n = numéro de ligne dans le fichier (1 = en-tête)
+                self.cx.execute("SAVEPOINT ligne_import")
+                try:
+                    designation = _texte(l.get("designation"), 160)
+                    if not designation:
+                        raise ValueError("désignation vide")
+                    reference = _texte(l.get("reference"), 60).upper()
+                    existant = self._un("SELECT * FROM articles WHERE reference=?", (reference,)) if reference else None
+                    if existant and not mettre_a_jour:
+                        ignores += 1
+                        self.cx.execute("RELEASE ligne_import")
+                        continue
+                    unite = None
+                    if _texte(l.get("unite")) or not existant:
+                        unite = self.trouver_unite(l.get("unite") or "pce")
+                        if unite is None:
+                            code = sans_accents(l.get("unite")).strip().replace(" ", "")[:12] or "pce"
+                            dec = any(k in code for k in ("kg", "tonne", "m3", "litre", "metre"))
+                            uid = self.cx.execute("INSERT INTO unites(code, nom, decimale) VALUES (?,?,?)",
+                                                  (code, _texte(l.get("unite"), 40).capitalize(), int(dec))).lastrowid
+                            unite = self._unite(uid)
+                    fam = self._famille_id(l.get("famille"), 0, creer=True)
+                    sous = self._famille_id(l.get("sous_famille"), fam, creer=True) if fam and l.get("sous_famille") else None
+                    champs = {"designation": designation}
+                    if unite is not None:
+                        champs["unite_id"] = unite["id"]
+                    if fam:
+                        champs["famille_id"] = sous or fam
+                    if _texte(l.get("fournisseur")):
+                        champs["fournisseur_id"] = self._fournisseur_id(l.get("fournisseur"), creer=True)
+                    for cle in ("marque", "dimension", "colis_nom", "colis_qte", "code_barres", "seuil", "note") + \
+                            (("prix_achat", "prix_vente") if voir_prix else ()):
+                        if l.get(cle) not in (None, ""):
+                            champs[cle] = l[cle]
+                    if existant:
+                        if "unite_id" in champs and champs["unite_id"] != existant["unite_id"] and \
+                                self._un("SELECT 1 FROM mouvements WHERE article_id=? LIMIT 1", (existant["id"],)):
+                            raise ValueError("l'unité ne peut plus changer : l'article a déjà des mouvements")
+                        a = self._valider_article(champs, dict(existant))
+                        self.cx.execute(f"UPDATE articles SET {','.join(c + '=?' for c in cols)} WHERE id=?",
+                                        [a.get(c) for c in cols] + [existant["id"]])
+                        maj += 1
+                        self.cx.execute("RELEASE ligne_import")
+                        continue
+                    a = self._valider_article(champs)
+                    a["reference"] = reference or self._reference_libre()
+                    a["cump"] = a.get("prix_achat", 0)
+                    aid = self.cx.execute(f"INSERT INTO articles({','.join(cols)}) VALUES ({','.join('?' * len(cols))})",
+                                          [a.get(c) for c in cols]).lastrowid
+                    quantites = []
+                    if l.get("stock") not in (None, ""):
+                        quantites.append((depot_id, l.get("stock")))
+                    for cle, v in l.items():
+                        if cle.startswith("stock@") and v not in (None, ""):
+                            quantites.append((int(cle[6:]), v))
+                    a_ranger = []
+                    for did, v in quantites:
+                        q = nombre_import(v, 0)
+                        if abs(q) <= EPS:
+                            continue
+                        if q < 0:
+                            raise ValueError("stock initial négatif")
+                        if not did:
+                            raise ValueError("choisissez l'emplacement qui reçoit le stock initial")
+                        if not unite["decimale"] and q != int(q):
+                            raise ValueError(f"quantité à virgule pour l'unité « {unite['nom']} »")
+                        a_ranger.append((did, {"article_id": aid, "quantite": q, "prix_unitaire": a.get("prix_achat", 0)}))
+                    for did, ligne in a_ranger:
+                        stocks_initiaux.setdefault(did, []).append(ligne)
+                    ok += 1
+                    self.cx.execute("RELEASE ligne_import")
+                except (ValueError, sqlite3.IntegrityError) as e:
+                    self.cx.execute("ROLLBACK TO ligne_import")
+                    self.cx.execute("RELEASE ligne_import")
+                    erreurs.append((n, str(e)))
+            bons = []
+            for did, lignes_bon in stocks_initiaux.items():
+                self._depot_actif(did, "L'emplacement du stock initial")
+                bons.append(self._creer_bon_tx("entree", "stock_initial", did, lignes_bon, aujourdhui(), note="Import Excel"))
+            self._journal("Import d'articles", f"{ok} créé(s), {maj} mis à jour, {ignores} ignoré(s), {len(erreurs)} erreur(s)")
+        return {"ok": ok, "maj": maj, "ignores": ignores, "erreurs": erreurs, "bons": bons}
+
+    # ================================================================ bons et mouvements
+    def _numero(self, prefixe, date, table="bons"):
+        annee = date[:4]
+        r = self._un(f"SELECT numero FROM {table} WHERE numero LIKE ? ORDER BY numero DESC LIMIT 1", (f"{prefixe}-{annee}-%",))
+        n = int(r["numero"].rsplit("-", 1)[1]) + 1 if r else 1
+        return f"{prefixe}-{annee}-{n:05d}"
+
+    def stock_negatif_autorise(self):
+        return self._lire("stock_negatif", "0") == "1"
+
+    def _appliquer(self, article_id, depot_id, dq, cout, bon_id, date, annulation=False):
+        """Applique un mouvement : stock de l'emplacement, coût moyen pondéré de l'article, ligne d'historique.
+        Le CUMP est recalculé à chaque mouvement par la valeur : (Q × C + dq × coût) / (Q + dq). Une sortie au CUMP
+        ne le change donc pas ; une entrée le moyenne ; l'annulation d'une entrée l'enlève."""
+        a = self._un("SELECT cump FROM articles WHERE id=?", (article_id,))
+        q_total = self._stock_total(article_id)
+        c = a["cump"]
+        if cout is None or cout <= 0:
+            cout = c
+        apres = q_total + dq
+        if dq > 0 and q_total <= EPS:
+            nouveau = cout
+        elif apres > EPS:
+            nouveau = (max(q_total, 0) * c + dq * cout) / apres if q_total > 0 else c
+            if nouveau < 0:
+                nouveau = c
+        else:
+            nouveau = c
+        self.cx.execute("UPDATE articles SET cump=? WHERE id=?", (round(nouveau, 4), article_id))
+        self.cx.execute("""INSERT INTO stocks(article_id, depot_id, quantite) VALUES (?,?,?)
+                           ON CONFLICT(article_id, depot_id) DO UPDATE SET quantite=round(quantite + excluded.quantite, 3)""",
+                        (article_id, depot_id, round(dq, 3)))
+        stock_apres = self._stock_depot(article_id, depot_id)
+        self.cx.execute("""INSERT INTO mouvements(date, horodatage, article_id, depot_id, quantite, cout_unitaire, stock_apres,
+                                                  bon_id, annulation, utilisateur) VALUES (?,?,?,?,?,?,?,?,?,?)""",
+                        (date, maintenant(), article_id, depot_id, round(dq, 3), round(cout, 4), stock_apres, bon_id,
+                         int(annulation), self._nom_utilisateur()))
+
+    def _controler_lignes(self, genre, depot_id, lignes):
+        """Vérifie les lignes d'un bon ; retourne [(article, quantite, prix)] avec les quantités arrondies."""
+        if not lignes:
+            raise ValueError("Ajoutez au moins un article au bon.")
+        res, cumul = [], {}
+        for l in lignes:
+            a = self._un("""SELECT a.*, u.nom unite_nom, u.code unite, u.decimale FROM articles a JOIN unites u ON u.id=a.unite_id
+                            WHERE a.id=?""", (l.get("article_id"),))
+            if not a:
+                raise ValueError("Article introuvable dans le bon.")
+            if not a["actif"]:
+                raise ValueError(f"L'article « {a['designation']} » est désactivé.")
+            q = round(nombre_import(l.get("quantite"), 0), 3)
+            if genre == "ajustement":
+                if abs(q) <= EPS:
+                    continue
+            elif q <= EPS:
+                raise ValueError(f"Quantité invalide pour « {a['designation']} » : elle doit être supérieure à zéro.")
+            if not a["decimale"] and abs(q - round(q)) > EPS:
+                raise ValueError(f"« {a['designation']} » se compte en {a['unite_nom'].lower()} : quantité entière obligatoire.")
+            p = nombre_import(l.get("prix_unitaire"), 0) if genre == "entree" else 0
+            if p < 0:
+                raise ValueError(f"Prix négatif pour « {a['designation']} ».")
+            res.append((a, q, p))
+            cumul[a["id"]] = cumul.get(a["id"], 0) + q
+        if genre in ("sortie", "transfert") and not self.stock_negatif_autorise():
+            manques = []
+            for aid, q in cumul.items():
+                dispo = self._stock_depot(aid, depot_id)
+                if dispo + EPS < q:
+                    a = next(x[0] for x in res if x[0]["id"] == aid)
+                    manques.append(f"• {a['reference']} {a['designation']} : demandé {fmt_qte(q)}, disponible {fmt_qte(dispo)} {a['unite']}")
+            if manques:
+                d = self.depot(depot_id)
+                raise ValueError(f"Stock insuffisant dans « {d['nom']} » :\n" + "\n".join(manques[:15]) +
+                                 ("\n…" if len(manques) > 15 else ""))
+        return res
+
+    def _creer_bon_tx(self, genre, motif, depot_id, lignes, date, depot_dest_id=None, fournisseur_id=None, tiers="",
+                      reference_externe="", note="", inventaire_id=None):
+        """Crée le bon et ses mouvements DANS la transaction en cours (sans contrôle de droits). Retourne l'id du bon."""
+        controle = self._controler_lignes(genre, depot_id, lignes)
+        if not controle:
+            raise ValueError("Aucune quantité à enregistrer.")
+        numero = self._numero(PREFIXES[genre], date)
+        bon_id = self.cx.execute("""INSERT INTO bons(numero, genre, motif, date, depot_id, depot_dest_id, fournisseur_id, tiers,
+                                                     reference_externe, note, utilisateur, cree_le, inventaire_id)
+                                    VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                                 (numero, genre, motif, date, depot_id, depot_dest_id, fournisseur_id, _texte(tiers, 160),
+                                  _texte(reference_externe, 60), _texte(note, 500), self._nom_utilisateur(), maintenant(),
+                                  inventaire_id)).lastrowid
+        valeur = 0.0
+        for a, q, p in controle:
+            if genre == "entree":
+                cout = p if p > 0 else a["cump"]
+                if motif in ("retour_client", "autre_entree") and p <= 0:
+                    cout = a["cump"]
+                self._appliquer(a["id"], depot_id, q, cout, bon_id, date)
+                if p > 0 and motif in ("achat", "stock_initial"):
+                    self.cx.execute("UPDATE articles SET prix_achat=? WHERE id=?", (p, a["id"]))
+                prix_ligne = cout
+            elif genre == "sortie":
+                cout = self._un("SELECT cump FROM articles WHERE id=?", (a["id"],))["cump"]
+                self._appliquer(a["id"], depot_id, -q, cout, bon_id, date)
+                prix_ligne = cout
+            elif genre == "transfert":
+                cout = self._un("SELECT cump FROM articles WHERE id=?", (a["id"],))["cump"]
+                self._appliquer(a["id"], depot_id, -q, cout, bon_id, date)
+                self._appliquer(a["id"], depot_dest_id, q, cout, bon_id, date)
+                prix_ligne = cout
+            else:  # ajustement : quantité signée, valorisée au CUMP
+                cout = self._un("SELECT cump FROM articles WHERE id=?", (a["id"],))["cump"]
+                self._appliquer(a["id"], depot_id, q, cout, bon_id, date)
+                prix_ligne = cout
+            self.cx.execute("INSERT INTO lignes_bon(bon_id, article_id, quantite, prix_unitaire) VALUES (?,?,?,?)",
+                            (bon_id, a["id"], q, round(prix_ligne, 4)))
+            valeur += q * prix_ligne
+        self.cx.execute("UPDATE bons SET valeur=? WHERE id=?", (round(valeur, 2), bon_id))
+        return bon_id
+
+    def creer_bon(self, genre, motif, depot_id, lignes, date=None, depot_dest_id=None, fournisseur_id=None, tiers="",
+                  reference_externe="", note=""):
+        """Enregistre un bon d'entrée, de sortie ou de transfert.
+        lignes : [{article_id, quantite, prix_unitaire (entrées seulement)}], quantités dans l'unité de l'article.
+        Retourne l'id du bon."""
+        if genre not in ("entree", "sortie", "transfert"):
+            raise ValueError("Type de bon inconnu.")
+        self._exiger(DROIT_GENRE[genre])
+        if motif not in MOTIFS[genre]:
+            raise ValueError("Motif inconnu pour ce type de bon.")
+        date = date_iso(date) if date else aujourdhui()
+        if date > aujourdhui():
+            raise ValueError("La date du bon ne peut pas être dans le futur.")
+        self._depot_actif(depot_id, "Le magasin ou dépôt" if genre != "transfert" else "L'emplacement de départ")
+        if genre == "transfert":
+            self._depot_actif(depot_dest_id, "L'emplacement d'arrivée")
+            if depot_dest_id == depot_id:
+                raise ValueError("Le départ et l'arrivée du transfert doivent être différents.")
+        else:
+            depot_dest_id = None
+        if fournisseur_id and not self._un("SELECT 1 FROM fournisseurs WHERE id=?", (fournisseur_id,)):
+            raise ValueError("Fournisseur introuvable.")
+        if genre == "entree" and motif == "achat" and not fournisseur_id:
+            raise ValueError("Indiquez le fournisseur de cet achat.")
+        if any(nombre_import(l.get("prix_unitaire"), 0) for l in lignes) and not self.a_droit("prix.voir"):
+            raise DroitRefuse("Votre rôle ne permet pas de saisir des prix : laissez-les vides, le coût moyen sera utilisé.")
+        with self.cx:
+            bon_id = self._creer_bon_tx(genre, motif, depot_id, lignes, date, depot_dest_id, fournisseur_id if genre != "transfert" else None,
+                                        tiers, reference_externe, note)
+            b = self._un("SELECT numero, valeur FROM bons WHERE id=?", (bon_id,))
+            self._journal(f"{GENRES[genre]} enregistrée" if genre != "transfert" else "Transfert enregistré",
+                          f"{b['numero']} — {MOTIFS[genre][motif]} — {len(lignes)} ligne(s)")
+        return bon_id
+
+    def annuler_bon(self, bon_id, motif):
+        """Annule un bon saisi par erreur : chaque mouvement est compensé par un mouvement inverse (même date), le bon
+        reste visible, barré, avec le motif. Refusé si le stock ne le permet plus (marchandise déjà ressortie)."""
+        self._exiger("bons.annuler")
+        motif = _texte(motif, 300)
+        if len(motif) < 3:
+            raise ValueError("Le motif de l'annulation est obligatoire.")
+        b = self._un("SELECT * FROM bons WHERE id=?", (bon_id,))
+        if not b:
+            raise ValueError("Bon introuvable.")
+        if b["annule"]:
+            raise ValueError("Ce bon est déjà annulé.")
+        mvts = self._q("SELECT * FROM mouvements WHERE bon_id=? AND annulation=0 ORDER BY id DESC", (bon_id,))
+        if not self.stock_negatif_autorise():
+            besoin = {}
+            for m in mvts:
+                if m["quantite"] > 0:
+                    cle = (m["article_id"], m["depot_id"])
+                    besoin[cle] = besoin.get(cle, 0) + m["quantite"]
+            for m in mvts:  # ce que l'annulation remet en place compte aussi (transfert : retour au départ)
+                if m["quantite"] < 0:
+                    cle = (m["article_id"], m["depot_id"])
+                    if cle in besoin:
+                        besoin[cle] += m["quantite"]
+            manques = []
+            for (aid, did), q in besoin.items():
+                dispo = self._stock_depot(aid, did)
+                if q > EPS and dispo + EPS < q:
+                    a = self._un("SELECT reference, designation FROM articles WHERE id=?", (aid,))
+                    d = self.depot(did)
+                    manques.append(f"• {a['reference']} {a['designation']} dans « {d['nom']} » : il faudrait {fmt_qte(q)}, il reste {fmt_qte(dispo)}")
+            if manques:
+                raise ValueError("Annulation impossible : une partie de cette marchandise est déjà sortie.\n" + "\n".join(manques[:15]))
+        with self.cx:
+            for m in mvts:
+                self._appliquer(m["article_id"], m["depot_id"], -m["quantite"], m["cout_unitaire"], bon_id, b["date"], annulation=True)
+            self.cx.execute("UPDATE bons SET annule=1, annule_par=?, annule_le=?, motif_annulation=? WHERE id=?",
+                            (self._nom_utilisateur(), maintenant(), motif, bon_id))
+            self._journal("Bon annulé", f"{b['numero']} — {motif}")
+
+    def liste_bons(self, genre=None, debut=None, fin=None, depot_id=None, recherche="", inclure_annules=True, limite=2000):
+        self._exiger("bons.voir")
+        where, args = [], []
+        if genre:
+            where.append("b.genre=?")
+            args.append(genre)
+        if debut:
+            where.append("b.date>=?")
+            args.append(debut)
+        if fin:
+            where.append("b.date<=?")
+            args.append(fin)
+        if depot_id:
+            where.append("(b.depot_id=? OR b.depot_dest_id=?)")
+            args += [depot_id, depot_id]
+        if not inclure_annules:
+            where.append("b.annule=0")
+        for mot in sans_accents(recherche).split():
+            where.append("sa(b.numero||' '||b.tiers||' '||b.reference_externe||' '||b.note||' '||COALESCE(f.nom,'')) LIKE ? ESCAPE '\\'")
+            args.append(_like(mot))
+        sql = f"""SELECT b.*, d.nom depot, dd.nom depot_dest, f.nom fournisseur,
+                         (SELECT COUNT(*) FROM lignes_bon l WHERE l.bon_id=b.id) nb_lignes
+                  FROM bons b JOIN depots d ON d.id=b.depot_id LEFT JOIN depots dd ON dd.id=b.depot_dest_id
+                  LEFT JOIN fournisseurs f ON f.id=b.fournisseur_id
+                  {'WHERE ' + ' AND '.join(where) if where else ''} ORDER BY b.date DESC, b.id DESC LIMIT ?"""
+        voir_prix = self.a_droit("prix.voir")
+        res = []
+        for r in self._q(sql, args + [limite]):
+            d = dict(r)
+            d["motif_libelle"] = MOTIFS.get(d["genre"], {}).get(d["motif"], d["motif"])
+            if not voir_prix:
+                d["valeur"] = None
+            res.append(d)
+        return res
+
+    def bon(self, bon_id):
+        """Bon complet avec ses lignes (pour l'affichage et l'impression)."""
+        self._exiger("bons.voir")
+        b = self._un("""SELECT b.*, d.nom depot, d.code depot_code, dd.nom depot_dest, dd.code depot_dest_code, f.nom fournisseur,
+                               f.telephone fournisseur_tel
+                        FROM bons b JOIN depots d ON d.id=b.depot_id LEFT JOIN depots dd ON dd.id=b.depot_dest_id
+                        LEFT JOIN fournisseurs f ON f.id=b.fournisseur_id WHERE b.id=?""", (bon_id,))
+        if not b:
+            raise ValueError("Bon introuvable.")
+        d = dict(b)
+        d["motif_libelle"] = MOTIFS.get(d["genre"], {}).get(d["motif"], d["motif"])
+        d["titre"] = TITRES_BON[d["genre"]]
+        voir_prix = self.a_droit("prix.voir")
+        d["lignes"] = []
+        for l in self._q("""SELECT l.*, a.reference, a.designation, a.dimension, a.marque, u.code unite
+                            FROM lignes_bon l JOIN articles a ON a.id=l.article_id JOIN unites u ON u.id=a.unite_id
+                            WHERE l.bon_id=? ORDER BY l.id""", (bon_id,)):
+            x = dict(l)
+            x["montant"] = x["quantite"] * x["prix_unitaire"] if voir_prix else None
+            if not voir_prix:
+                x["prix_unitaire"] = None
+            d["lignes"].append(x)
+        if not voir_prix:
+            d["valeur"] = None
+        return d
+
+    # ================================================================ inventaires
+    def creer_inventaire(self, depot_id, famille_id=None, note=""):
+        """Ouvre un inventaire sur un emplacement (toute la marchandise ou une famille). La quantité théorique de chaque
+        article est relevée à l'ouverture : comptez juste après. Un seul inventaire en cours par emplacement."""
+        self._exiger("inventaire.compter")
+        d = self._depot_actif(depot_id)
+        if self._un("SELECT 1 FROM inventaires WHERE depot_id=? AND statut='en_cours'", (depot_id,)):
+            raise ValueError(f"Un inventaire est déjà en cours sur « {d['nom']} » : terminez-le ou abandonnez-le.")
+        where, args = ["a.actif=1"], [depot_id]
+        if famille_id:
+            ids = self._ids_famille(famille_id)
+            where.append(f"a.famille_id IN ({','.join('?' * len(ids))})")
+            args += ids
+        date = aujourdhui()
+        with self.cx:
+            numero = self._numero("INV", date, table="inventaires")
+            inv = self.cx.execute("""INSERT INTO inventaires(numero, depot_id, famille_id, date, note, utilisateur, cree_le)
+                                     VALUES (?,?,?,?,?,?,?)""",
+                                  (numero, depot_id, famille_id or None, date, _texte(note, 300), self._nom_utilisateur(), maintenant())).lastrowid
+            self.cx.execute(f"""INSERT INTO lignes_inventaire(inventaire_id, article_id, theorique, cout)
+                                SELECT ?, a.id, COALESCE(s.quantite, 0), a.cump FROM articles a
+                                LEFT JOIN stocks s ON s.article_id=a.id AND s.depot_id=?
+                                WHERE {' AND '.join(where)}""", [inv] + args)
+            n = self._un("SELECT COUNT(*) c FROM lignes_inventaire WHERE inventaire_id=?", (inv,))["c"]
+            if not n:
+                raise ValueError("Aucun article à compter pour ce choix.")
+            self._journal("Inventaire ouvert", f"{numero} — {d['nom']} — {n} article(s)")
+        return inv
+
+    def liste_inventaires(self, limite=500):
+        self._exiger_un("inventaire.compter", "rapports.voir")
+        return [dict(r) for r in self._q("""
+            SELECT i.*, d.nom depot, f.nom famille,
+                   (SELECT COUNT(*) FROM lignes_inventaire l WHERE l.inventaire_id=i.id) nb,
+                   (SELECT COUNT(*) FROM lignes_inventaire l WHERE l.inventaire_id=i.id AND l.compte IS NOT NULL) nb_comptes
+            FROM inventaires i JOIN depots d ON d.id=i.depot_id LEFT JOIN familles f ON f.id=i.famille_id
+            ORDER BY i.id DESC LIMIT ?""", (limite,))]
+
+    def inventaire(self, inventaire_id):
+        i = self._un("""SELECT i.*, d.nom depot, d.code depot_code, f.nom famille FROM inventaires i JOIN depots d ON d.id=i.depot_id
+                        LEFT JOIN familles f ON f.id=i.famille_id WHERE i.id=?""", (inventaire_id,))
+        if not i:
+            raise ValueError("Inventaire introuvable.")
+        return dict(i)
+
+    def lignes_inventaire(self, inventaire_id, recherche="", seulement="", avec_theorique=None):
+        """Lignes à compter. seulement : '' | 'a_compter' | 'comptes' | 'ecarts'.
+        Le théorique et les écarts ne sont donnés qu'à qui a le droit de valider (comptage « à l'aveugle » sinon)."""
+        self._exiger_un("inventaire.compter", "inventaire.valider")
+        if avec_theorique is None:
+            avec_theorique = self.a_droit("inventaire.valider")
+        voir_prix = self.a_droit("prix.voir")
+        where, args = ["l.inventaire_id=?"], [inventaire_id]
+        for mot in sans_accents(recherche).split():
+            where.append("sa(a.reference||' '||a.designation||' '||a.dimension||' '||a.marque||' '||a.code_barres) LIKE ? ESCAPE '\\'")
+            args.append(_like(mot))
+        chemins = self._chemins_familles()
+        res = []
+        for r in self._q(f"""SELECT l.*, a.reference, a.designation, a.dimension, a.marque, a.code_barres, a.famille_id,
+                                    u.code unite, u.decimale
+                             FROM lignes_inventaire l JOIN articles a ON a.id=l.article_id JOIN unites u ON u.id=a.unite_id
+                             WHERE {' AND '.join(where)} ORDER BY a.designation COLLATE NOCASE, a.dimension""", args):
+            d = dict(r)
+            d["famille"] = chemins.get(d["famille_id"], "")
+            d["ecart"] = None if d["compte"] is None else round(d["compte"] - d["theorique"], 3)
+            d["valeur_ecart"] = (d["ecart"] * d["cout"]) if (d["ecart"] is not None and voir_prix) else None
+            if seulement == "a_compter" and d["compte"] is not None:
+                continue
+            if seulement == "comptes" and d["compte"] is None:
+                continue
+            if seulement == "ecarts" and not (d["ecart"] and abs(d["ecart"]) > EPS):
+                continue
+            if not avec_theorique:
+                d["theorique"] = d["ecart"] = d["valeur_ecart"] = None
+            if not voir_prix:
+                d["cout"] = None
+            res.append(d)
+        return res
+
+    def saisir_comptage(self, inventaire_id, article_id, compte):
+        """compte : quantité comptée (None ou '' pour effacer)."""
+        self._exiger("inventaire.compter")
+        i = self.inventaire(inventaire_id)
+        if i["statut"] != "en_cours":
+            raise ValueError("Cet inventaire est terminé.")
+        l = self._un("""SELECT l.*, a.designation, u.decimale, u.nom unite_nom FROM lignes_inventaire l
+                        JOIN articles a ON a.id=l.article_id JOIN unites u ON u.id=a.unite_id
+                        WHERE l.inventaire_id=? AND l.article_id=?""", (inventaire_id, article_id))
+        if not l:
+            raise ValueError("Cet article ne fait pas partie de l'inventaire.")
+        if compte is None or str(compte).strip() == "":
+            valeur = None
+        else:
+            valeur = round(nombre_import(compte), 3)
+            if valeur < 0:
+                raise ValueError("Une quantité comptée ne peut pas être négative.")
+            if not l["decimale"] and abs(valeur - round(valeur)) > EPS:
+                raise ValueError(f"« {l['designation']} » se compte en {l['unite_nom'].lower()} : nombre entier obligatoire.")
+        with self.cx:
+            self.cx.execute("UPDATE lignes_inventaire SET compte=?, compte_par=? WHERE inventaire_id=? AND article_id=?",
+                            (valeur, self._nom_utilisateur() if valeur is not None else "", inventaire_id, article_id))
+
+    def resume_inventaire(self, inventaire_id):
+        self._exiger("inventaire.valider")
+        lignes = self.lignes_inventaire(inventaire_id, avec_theorique=True)
+        comptes = [l for l in lignes if l["compte"] is not None]
+        ecarts = [l for l in comptes if abs(l["ecart"]) > EPS]
+        voir_prix = self.a_droit("prix.voir")
+        return {
+            "nb": len(lignes), "comptes": len(comptes), "a_compter": len(lignes) - len(comptes), "ecarts": len(ecarts),
+            "manquants": sum(1 for l in ecarts if l["ecart"] < 0), "surplus": sum(1 for l in ecarts if l["ecart"] > 0),
+            "valeur_manquants": sum(l["valeur_ecart"] for l in ecarts if l["ecart"] < 0) if voir_prix else None,
+            "valeur_surplus": sum(l["valeur_ecart"] for l in ecarts if l["ecart"] > 0) if voir_prix else None,
+        }
+
+    def valider_inventaire(self, inventaire_id, non_comptes_a_zero=False):
+        """Valide l'inventaire : pour chaque article compté, l'écart (compté − théorique à l'ouverture) est appliqué au
+        stock par un bon d'ajustement. Les ventes faites pendant le comptage restent donc prises en compte.
+        non_comptes_a_zero=True : un article non compté est considéré comme absent (compté 0)."""
+        self._exiger("inventaire.valider")
+        i = self.inventaire(inventaire_id)
+        if i["statut"] != "en_cours":
+            raise ValueError("Cet inventaire est déjà terminé.")
+        lignes = self._q("SELECT * FROM lignes_inventaire WHERE inventaire_id=?", (inventaire_id,))
+        ajustements = []
+        for l in lignes:
+            compte = l["compte"]
+            if compte is None:
+                if not non_comptes_a_zero:
+                    continue
+                compte = 0
+            ecart = round(compte - l["theorique"], 3)
+            if abs(ecart) <= EPS:
+                continue
+            if ecart < 0:  # ne jamais descendre sous zéro (ventes pendant le comptage)
+                ecart = max(ecart, -max(self._stock_depot(l["article_id"], i["depot_id"]), 0))
+                if abs(ecart) <= EPS:
+                    continue
+            ajustements.append({"article_id": l["article_id"], "quantite": ecart})
+        with self.cx:
+            bon_id = None
+            if ajustements:
+                bon_id = self._creer_bon_tx("ajustement", "inventaire", i["depot_id"], ajustements, aujourdhui(),
+                                            note=f"Inventaire {i['numero']}", inventaire_id=inventaire_id)
+            if non_comptes_a_zero:
+                self.cx.execute("UPDATE lignes_inventaire SET compte=0 WHERE inventaire_id=? AND compte IS NULL", (inventaire_id,))
+            self.cx.execute("UPDATE inventaires SET statut='valide', valide_par=?, valide_le=?, bon_id=? WHERE id=?",
+                            (self._nom_utilisateur(), maintenant(), bon_id, inventaire_id))
+            self._journal("Inventaire validé", f"{i['numero']} — {len(ajustements)} ajustement(s)")
+        return bon_id
+
+    def abandonner_inventaire(self, inventaire_id):
+        self._exiger("inventaire.valider")
+        i = self.inventaire(inventaire_id)
+        if i["statut"] != "en_cours":
+            raise ValueError("Cet inventaire est déjà terminé.")
+        with self.cx:
+            self.cx.execute("UPDATE inventaires SET statut='abandonne', valide_par=?, valide_le=? WHERE id=?",
+                            (self._nom_utilisateur(), maintenant(), inventaire_id))
+            self._journal("Inventaire abandonné", i["numero"])
+
+    # ================================================================ tableau de bord et rapports
+    def tableau_de_bord(self):
+        self._exiger("tableau.voir")
+        voir_prix = self.a_droit("prix.voir")
+        auj = datetime.date.today()
+        debut_mois = auj.replace(day=1).isoformat()
+        tot = self._un("""SELECT COUNT(*) nb,
+                                 SUM(CASE WHEN t.q > 1e-9 THEN t.q * a.cump ELSE 0 END) valeur,
+                                 SUM(CASE WHEN t.q > 1e-9 THEN t.q * a.prix_vente ELSE 0 END) valeur_vente,
+                                 SUM(CASE WHEN COALESCE(t.q, 0) <= 1e-9 AND (a.seuil > 0 OR EXISTS
+                                     (SELECT 1 FROM mouvements m WHERE m.article_id=a.id)) THEN 1 ELSE 0 END) ruptures,
+                                 SUM(CASE WHEN t.q > 1e-9 AND a.seuil > 0 AND t.q <= a.seuil + 1e-9 THEN 1 ELSE 0 END) alertes
+                          FROM articles a LEFT JOIN (SELECT article_id, SUM(quantite) q FROM stocks GROUP BY article_id) t
+                          ON t.article_id=a.id WHERE a.actif=1""")
+        mois = {g: self._un("SELECT COUNT(*) nb, COALESCE(SUM(valeur), 0) v FROM bons WHERE genre=? AND annule=0 AND date>=?",
+                            (g, debut_mois)) for g in ("entree", "sortie", "transfert")}
+        par_depot = [dict(r) for r in self._q("""
+            SELECT d.id, d.code, d.nom, d.genre,
+                   COALESCE(SUM(CASE WHEN s.quantite > 1e-9 THEN 1 ELSE 0 END), 0) nb_articles,
+                   COALESCE(SUM(CASE WHEN s.quantite > 1e-9 THEN s.quantite * a.cump ELSE 0 END), 0) valeur
+            FROM depots d LEFT JOIN stocks s ON s.depot_id=d.id LEFT JOIN articles a ON a.id=s.article_id
+            WHERE d.actif=1 GROUP BY d.id ORDER BY d.genre DESC, length(d.code), d.code""")]
+        top = [dict(r) for r in self._q("""
+            SELECT a.id, a.reference, a.designation, a.dimension, u.code unite, SUM(l.quantite) quantite, SUM(l.quantite * l.prix_unitaire) valeur
+            FROM lignes_bon l JOIN bons b ON b.id=l.bon_id JOIN articles a ON a.id=l.article_id JOIN unites u ON u.id=a.unite_id
+            WHERE b.genre='sortie' AND b.annule=0 AND b.date>=? GROUP BY a.id ORDER BY valeur DESC, quantite DESC LIMIT 8""", (debut_mois,))]
+        if not voir_prix:
+            for t in top + par_depot:
+                t["valeur"] = None
+        return {
+            "nb_articles": tot["nb"] or 0, "ruptures": tot["ruptures"] or 0, "alertes": tot["alertes"] or 0,
+            "valeur_stock": (tot["valeur"] or 0) if voir_prix else None,
+            "valeur_vente": (tot["valeur_vente"] or 0) if voir_prix else None,
+            "entrees_mois": {"nb": mois["entree"]["nb"], "valeur": mois["entree"]["v"] if voir_prix else None},
+            "sorties_mois": {"nb": mois["sortie"]["nb"], "valeur": mois["sortie"]["v"] if voir_prix else None},
+            "transferts_mois": {"nb": mois["transfert"]["nb"]},
+            "par_depot": par_depot, "top_sorties": top,
+            "inventaires_en_cours": self._un("SELECT COUNT(*) c FROM inventaires WHERE statut='en_cours'")["c"],
+            "derniers_bons": self.liste_bons(limite=8) if self.a_droit("bons.voir") else [],
+        }
+
+    def stock_par_emplacement(self, famille_id=None, recherche="", seulement_en_stock=True):
+        """Tableau croisé : une ligne par article, une colonne par emplacement actif, plus le total."""
+        self._exiger("rapports.voir")
+        depots = self.liste_depots()
+        articles = self.liste_articles(recherche=recherche, famille_id=famille_id)
+        q = {}
+        for r in self._q("SELECT article_id, depot_id, quantite FROM stocks"):
+            q[(r["article_id"], r["depot_id"])] = r["quantite"]
+        lignes = []
+        for a in articles:
+            if seulement_en_stock and abs(a["total"]) <= EPS:
+                continue
+            a["par_depot"] = [q.get((a["id"], d["id"]), 0.0) for d in depots]
+            lignes.append(a)
+        return {"depots": [dict(d) for d in depots], "lignes": lignes}
+
+    def rapport_mouvements(self, debut, fin, depot_id=None, genre=None, article_id=None, inclure_annules=False):
+        """Lignes des bons de la période (une ligne par article et par bon)."""
+        self._exiger("rapports.voir")
+        where, args = ["b.date>=?", "b.date<=?"], [debut, fin]
+        if not inclure_annules:
+            where.append("b.annule=0")
+        if depot_id:
+            where.append("(b.depot_id=? OR b.depot_dest_id=?)")
+            args += [depot_id, depot_id]
+        if genre:
+            where.append("b.genre=?")
+            args.append(genre)
+        if article_id:
+            where.append("l.article_id=?")
+            args.append(article_id)
+        voir_prix = self.a_droit("prix.voir")
+        res = []
+        for r in self._q(f"""SELECT b.date, b.numero, b.genre, b.motif, b.tiers, b.annule, d.nom depot, dd.nom depot_dest,
+                                    f.nom fournisseur, a.reference, a.designation, a.dimension, u.code unite, l.quantite,
+                                    l.prix_unitaire, b.utilisateur
+                             FROM lignes_bon l JOIN bons b ON b.id=l.bon_id JOIN articles a ON a.id=l.article_id
+                             JOIN unites u ON u.id=a.unite_id JOIN depots d ON d.id=b.depot_id
+                             LEFT JOIN depots dd ON dd.id=b.depot_dest_id LEFT JOIN fournisseurs f ON f.id=b.fournisseur_id
+                             WHERE {' AND '.join(where)} ORDER BY b.date, b.id, l.id""", args):
+            d = dict(r)
+            d["motif_libelle"] = MOTIFS.get(d["genre"], {}).get(d["motif"], d["motif"])
+            d["montant"] = d["quantite"] * d["prix_unitaire"] if voir_prix else None
+            if not voir_prix:
+                d["prix_unitaire"] = None
+            res.append(d)
+        return res
+
+    def rapport_sorties_par_article(self, debut, fin, depot_id=None, motif=None):
+        """Quantités et valeurs sorties par article sur la période (les plus fortes d'abord)."""
+        self._exiger("rapports.voir")
+        where, args = ["b.genre='sortie'", "b.annule=0", "b.date>=?", "b.date<=?"], [debut, fin]
+        if depot_id:
+            where.append("b.depot_id=?")
+            args.append(depot_id)
+        if motif:
+            where.append("b.motif=?")
+            args.append(motif)
+        voir_prix = self.a_droit("prix.voir")
+        res = []
+        for r in self._q(f"""SELECT a.id, a.reference, a.designation, a.dimension, u.code unite, COUNT(DISTINCT b.id) nb_bons,
+                                    SUM(l.quantite) quantite, SUM(l.quantite * l.prix_unitaire) valeur,
+                                    SUM(l.quantite * a.prix_vente) valeur_vente
+                             FROM lignes_bon l JOIN bons b ON b.id=l.bon_id JOIN articles a ON a.id=l.article_id
+                             JOIN unites u ON u.id=a.unite_id WHERE {' AND '.join(where)}
+                             GROUP BY a.id ORDER BY valeur DESC, quantite DESC""", args):
+            d = dict(r)
+            if not voir_prix:
+                d["valeur"] = d["valeur_vente"] = None
+            res.append(d)
+        return res
+
+    def rapport_entrees_par_fournisseur(self, debut, fin):
+        self._exiger("rapports.voir")
+        voir_prix = self.a_droit("prix.voir")
+        res = []
+        for r in self._q("""SELECT COALESCE(f.nom, '(sans fournisseur)') fournisseur, COUNT(*) nb_bons, SUM(b.valeur) valeur,
+                                   MAX(b.date) derniere
+                            FROM bons b LEFT JOIN fournisseurs f ON f.id=b.fournisseur_id
+                            WHERE b.genre='entree' AND b.motif='achat' AND b.annule=0 AND b.date>=? AND b.date<=?
+                            GROUP BY b.fournisseur_id ORDER BY valeur DESC""", (debut, fin)):
+            d = dict(r)
+            if not voir_prix:
+                d["valeur"] = None
+            res.append(d)
+        return res
+
+    def articles_dormants(self, jours=None, depot_id=None):
+        """Articles en stock qui ne sont pas sortis depuis N jours (argent immobilisé)."""
+        self._exiger("rapports.voir")
+        jours = int(jours or self._lire("jours_dormant", "90") or 90)
+        limite = (datetime.date.today() - datetime.timedelta(days=jours)).isoformat()
+        res = []
+        for a in self.liste_articles(depot_id=depot_id, filtre="en_stock"):
+            r = self._un("""SELECT MAX(b.date) d FROM lignes_bon l JOIN bons b ON b.id=l.bon_id
+                            WHERE l.article_id=? AND b.genre='sortie' AND b.annule=0""" + (" AND b.depot_id=?" if depot_id else ""),
+                         (a["id"], depot_id) if depot_id else (a["id"],))
+            derniere = r["d"] if r else None
+            if derniere is None or derniere < limite:
+                a["derniere_sortie"] = derniere or ""
+                a["jours"] = (datetime.date.today() - datetime.date.fromisoformat(derniere)).days if derniere else None
+                res.append(a)
+        res.sort(key=lambda x: -(x["valeur"] or 0))
+        return res
+
+    def reapprovisionnement(self, jours_conso=90):
+        """Articles à commander, regroupés par fournisseur habituel :
+        - au minimum ou en dessous (minimum fixé), ou en rupture alors qu'ils se vendent ;
+        - quantité suggérée = de quoi tenir un mois de sorties (moyenne des `jours_conso` derniers jours), et au moins
+          le double du minimum, moins le stock actuel ; arrondie au conditionnement (carton…) ou à l'unité."""
+        self._exiger("rapports.voir")
+        depuis = (datetime.date.today() - datetime.timedelta(days=jours_conso)).isoformat()
+        conso = {r["article_id"]: r["q"] for r in self._q(
+            """SELECT l.article_id, SUM(l.quantite) q FROM lignes_bon l JOIN bons b ON b.id=l.bon_id
+               WHERE b.genre='sortie' AND b.annule=0 AND b.date>=? GROUP BY l.article_id""", (depuis,))}
+        res = []
+        for a in self.liste_articles(filtre="alerte"):
+            mensuelle = conso.get(a["id"], 0) * 30 / jours_conso
+            if not (a["seuil"] > 0 or mensuelle > 0):
+                continue
+            besoin = max(2 * (a["seuil"] or 0), mensuelle) - max(a["total"], 0)
+            if besoin <= EPS:
+                continue
+            if a["colis_qte"]:
+                besoin = math.ceil(besoin / a["colis_qte"] - 1e-9) * a["colis_qte"]
+            elif not a["decimale"]:
+                besoin = math.ceil(besoin - 1e-9)
+            a["conso_mensuelle"] = round(mensuelle, 2)
+            a["suggestion"] = round(besoin, 3)
+            a["fournisseur"] = a.get("fournisseur") or "(fournisseur non renseigné)"
+            a["valeur_suggestion"] = a["suggestion"] * (a["prix_achat"] or a["cump"] or 0) if a["cump"] is not None else None
+            res.append(a)
+        res.sort(key=lambda x: (x["fournisseur"] == "(fournisseur non renseigné)", x["fournisseur"].lower(), x["designation"].lower()))
+        return res
+
+    def stock_a_date(self, date, depot_id=None, famille_id=None):
+        """Quantités en stock à la fin d'une journée passée (d'après l'historique), valorisées au coût moyen actuel."""
+        self._exiger("rapports.voir")
+        date = date_iso(date)
+        args = [date] + ([depot_id] if depot_id else [])
+        q = {r["article_id"]: r["q"] for r in self._q(
+            "SELECT article_id, SUM(quantite) q FROM mouvements WHERE date<=?" + (" AND depot_id=?" if depot_id else "") +
+            " GROUP BY article_id", args)}
+        res = []
+        for a in self.liste_articles(famille_id=famille_id, inclure_inactifs=True):
+            qa = round(q.get(a["id"], 0.0), 3)
+            if abs(qa) <= EPS:
+                continue
+            a["quantite"] = qa
+            a["valeur"] = qa * a["cump"] if a["cump"] is not None else None
+            res.append(a)
+        return res
+
+    # ================================================================ sauvegardes
+    def sauvegarder(self, dossier, nom=None):
+        """Copie cohérente de toute la base (même pendant le travail). Retourne le chemin du fichier créé."""
+        self._exiger("sauvegarde.faire")
+        chemin = self._copier_base(dossier, nom)
+        with self.cx:
+            self._journal("Sauvegarde", chemin)
+        return chemin
+
+    def _copier_base(self, dossier, nom=None):
+        os.makedirs(dossier, exist_ok=True)
+        nom = nom or f"NEXORA_Stock_{datetime.datetime.now():%Y-%m-%d_%Hh%M%S}.db"
+        chemin = os.path.join(dossier, nom)
+        dest = sqlite3.connect(chemin)
+        try:
+            self.cx.backup(dest)
+        finally:
+            dest.close()
+        verifier_sauvegarde(chemin)
+        return chemin
+
+    def sauvegarde_automatique(self, dossier, garder=30):
+        """Une sauvegarde par jour au démarrage (sans contrôle de droits) ; garde les `garder` plus récentes."""
+        jour = datetime.date.today().isoformat()
+        try:
+            os.makedirs(dossier, exist_ok=True)
+            existantes = sorted(f for f in os.listdir(dossier) if f.startswith("auto_") and f.endswith(".db"))
+            if not any(f.startswith(f"auto_{jour}") for f in existantes):
+                self._copier_base(dossier, f"auto_{jour}.db")
+                existantes = sorted(f for f in os.listdir(dossier) if f.startswith("auto_") and f.endswith(".db"))
+            for f in existantes[:-garder] if len(existantes) > garder else []:
+                os.remove(os.path.join(dossier, f))
+            return True
+        except (OSError, sqlite3.Error, ValueError):
+            return False  # une sauvegarde automatique ratée ne doit jamais empêcher de travailler
+
+
+def verifier_sauvegarde(chemin):
+    """Vérifie qu'un fichier est bien une base NEXORA Stock intacte. Retourne un petit résumé, ou lève ValueError."""
+    try:
+        import pathlib
+        if not os.path.isfile(chemin):
+            raise ValueError("Fichier de sauvegarde introuvable.")
+        cx = sqlite3.connect(pathlib.Path(chemin).resolve().as_uri() + "?mode=ro", uri=True)
+        try:
+            if cx.execute("PRAGMA integrity_check").fetchone()[0] != "ok":
+                raise ValueError("Le fichier de sauvegarde est endommagé.")
+            r = cx.execute("SELECT valeur FROM parametres WHERE cle='logiciel'").fetchone()
+            if not r or r[0] != CODE_LOGICIEL:
+                raise ValueError("Ce fichier n'est pas une sauvegarde de NEXORA Stock.")
+            nom = cx.execute("SELECT valeur FROM parametres WHERE cle='nom'").fetchone()
+            return {
+                "entreprise": nom[0] if nom else "",
+                "articles": cx.execute("SELECT COUNT(*) FROM articles").fetchone()[0],
+                "bons": cx.execute("SELECT COUNT(*) FROM bons").fetchone()[0],
+                "dernier_bon": (cx.execute("SELECT MAX(cree_le) FROM bons").fetchone()[0] or ""),
+            }
+        finally:
+            cx.close()
+    except sqlite3.Error as e:
+        raise ValueError(f"Fichier illisible : {e}") from None
