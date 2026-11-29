@@ -1,0 +1,2001 @@
+"""Écrans de NEXORA Stock : tableau de bord, articles, bons (entrées, sorties, transferts), inventaires, alertes,
+rapports, fournisseurs, emplacements, familles et unités, utilisateurs, journal, sauvegardes, paramètres, licence."""
+import datetime
+import os
+import sys
+import tkinter as tk
+import webbrowser
+from tkinter import filedialog, messagebox, ttk
+
+import db
+import documents
+import droits
+import tableur
+import theme
+from db import GENRES, GENRES_DEPOT, MOTIFS, date_fr, date_iso, fmt, fmt_qte, nombre_import
+from ui import (SelecteurArticle, Tableau, action, carte_kpi, centrer, debut_mois, demander, lire_periode, message_copiable,
+                periode_defaut, titre_ecran)
+
+VERSION = "1.0.0"
+TOUS = "— Tous —"
+
+
+# ================================================================ outils communs
+def ouvrir_fichier(chemin):
+    try:
+        if sys.platform == "win32":
+            os.startfile(chemin)  # noqa: S606 - ouvre avec Excel / l'explorateur
+        else:
+            webbrowser.open("file://" + chemin)
+    except OSError:
+        pass
+
+
+def exporter_excel(parent, nom, feuilles):
+    """Demande où enregistrer, écrit le fichier .xlsx et propose de l'ouvrir."""
+    defaut = "".join(c if c.isalnum() or c in " -_" else "_" for c in nom).strip() + f"_{datetime.date.today():%Y-%m-%d}.xlsx"
+    chemin = filedialog.asksaveasfilename(parent=parent, title="Exporter vers Excel", defaultextension=".xlsx",
+                                          initialfile=defaut, filetypes=[("Classeur Excel", "*.xlsx")])
+    if not chemin:
+        return None
+    tableur.ecrire_xlsx(chemin, feuilles)
+    if messagebox.askyesno("Export Excel", f"Fichier enregistré :\n{chemin}\n\nL'ouvrir maintenant ?", parent=parent):
+        ouvrir_fichier(chemin)
+    return chemin
+
+
+def choix_depots(base, avec_tous=False, actifs=True):
+    res = [(None, TOUS)] if avec_tous else []
+    return res + [(d["id"], f"{d['code']} — {d['nom']}") for d in base.liste_depots(actifs)]
+
+
+def choix_familles(base, vide="— Aucune —"):
+    return [(None, vide)] + [(f["id"], ("      " if f["parent_id"] else "") + f["chemin"]) for f in base.liste_familles()]
+
+
+def choix_fournisseurs(base, vide="— Aucun —"):
+    return [(None, vide)] + [(f["id"], f["nom"]) for f in base.liste_fournisseurs()]
+
+
+class Choix(ttk.Combobox):
+    """Liste déroulante qui rend une valeur (id) à partir de paires (valeur, libellé)."""
+
+    def __init__(self, parent, paires, valeur=None, largeur=28, sur_changement=None, **kw):
+        self.var = tk.StringVar()
+        super().__init__(parent, textvariable=self.var, state="readonly", width=largeur, **kw)
+        self.definir(paires, valeur)
+        if sur_changement:
+            self.bind("<<ComboboxSelected>>", lambda e: sur_changement())
+
+    def definir(self, paires, valeur=None):
+        self.paires = list(paires)
+        self.configure(values=[l for _v, l in self.paires])
+        if self.paires:
+            lib = next((l for v, l in self.paires if v == valeur), self.paires[0][1])
+            self.var.set(lib)
+
+    def valeur(self):
+        lib = self.var.get()
+        return next((v for v, l in self.paires if l == lib), None)
+
+    def choisir(self, valeur):
+        lib = next((l for v, l in self.paires if v == valeur), None)
+        if lib is not None:
+            self.var.set(lib)
+
+
+class Ecran(ttk.Frame):
+    titre, sous_titre = "", ""
+
+    def __init__(self, parent, app):
+        super().__init__(parent, padding=(18, 12, 18, 10))
+        self.app, self.base = app, app.base
+        titre_ecran(self, self.titre, self.sous_titre).pack(fill="x", pady=(0, 8))
+
+    def barre(self):
+        b = ttk.Frame(self)
+        b.pack(fill="x", pady=(0, 6))
+        return b
+
+    def bouton(self, barre, texte, commande, droit=None, style=None, cote="left"):
+        if droit and not self.base.a_droit(droit):
+            return None
+        w = ttk.Button(barre, text=texte, command=commande, style=style or "TButton")
+        w.pack(side=cote, padx=(0, 6))
+        return w
+
+    def entreprise(self):
+        return self.base.parametres()
+
+    def nom_utilisateur(self):
+        return self.base.user["nom"] if self.base.user else ""
+
+    def actualiser(self):
+        pass
+
+
+def ouvrir_bon(parent, base, bon_id):
+    try:
+        b = base.bon(bon_id)
+        documents.ouvrir(b["numero"], documents.html_bon(b, base.parametres(), base.devise(), base.user["nom"] if base.user else ""))
+    except ValueError as e:
+        messagebox.showerror("Bon", str(e), parent=parent)
+
+
+# ================================================================ tableau de bord
+class EcranAccueil(Ecran):
+    titre = "Tableau de bord"
+
+    def __init__(self, parent, app):
+        super().__init__(parent, app)
+        self.sous = ttk.Label(self, style="SousTitre.TLabel")
+        self.sous.pack(anchor="w", pady=(0, 8))
+        actions = self.barre()
+        self.bouton(actions, "＋ Nouvelle entrée", lambda: app.nouveau_bon("entree"), "entrees.saisir", "Accent.TButton")
+        self.bouton(actions, "－ Nouvelle sortie", lambda: app.nouveau_bon("sortie"), "sorties.saisir", "Accent.TButton")
+        self.bouton(actions, "⇄ Nouveau transfert", lambda: app.nouveau_bon("transfert"), "transferts.saisir", "Accent.TButton")
+        self.bouton(actions, "⟳ Actualiser", self.actualiser)
+        self.cartes = ttk.Frame(self)
+        self.cartes.pack(fill="x", pady=(4, 10))
+        bas = ttk.Frame(self)
+        bas.pack(fill="both", expand=True)
+        g = ttk.LabelFrame(bas, text=" Stock par magasin et dépôt ", padding=6)
+        g.grid(row=0, column=0, sticky="nsew", padx=(0, 8))
+        self.t_depots = Tableau(g, [("code", "Code", 60, "w"), ("nom", "Emplacement", 170, "w"), ("genre", "Type", 80, "w"),
+                                    ("nb", "Articles", 80, "e"), ("valeur", "Valeur", 120, "e")], hauteur=10)
+        self.t_depots.pack(fill="both", expand=True)
+        d = ttk.LabelFrame(bas, text=" Meilleures sorties du mois ", padding=6)
+        d.grid(row=0, column=1, sticky="nsew")
+        self.t_top = Tableau(d, [("art", "Article", 230, "w"), ("q", "Quantité", 90, "e"), ("v", "Valeur", 110, "e")], hauteur=10)
+        self.t_top.pack(fill="both", expand=True)
+        b = ttk.LabelFrame(bas, text=" Derniers bons ", padding=6)
+        b.grid(row=1, column=0, columnspan=2, sticky="nsew", pady=(8, 0))
+        self.t_bons = Tableau(b, [("date", "Date", 90, "w"), ("num", "N°", 120, "w"), ("type", "Type", 90, "w"),
+                                  ("motif", "Motif", 190, "w"), ("emp", "Emplacement", 200, "w"), ("val", "Valeur", 110, "e"),
+                                  ("par", "Saisi par", 130, "w")], hauteur=7,
+                              sur_double_clic=lambda: self.t_bons.selection_id() and ouvrir_bon(self, self.base, self.t_bons.selection_id()))
+        self.t_bons.pack(fill="both", expand=True)
+        bas.columnconfigure(0, weight=3)
+        bas.columnconfigure(1, weight=2)
+        bas.rowconfigure(0, weight=1)
+        bas.rowconfigure(1, weight=1)
+        self.actualiser()
+
+    @action
+    def actualiser(self):
+        t = self.base.tableau_de_bord()
+        dev = self.base.devise()
+        self.sous.config(text=f"{self.base.parametres()['nom']} — situation au {datetime.date.today():%d/%m/%Y}"
+                              + (f" · {t['inventaires_en_cours']} inventaire(s) en cours" if t["inventaires_en_cours"] else ""))
+        for w in self.cartes.winfo_children():
+            w.destroy()
+        cartes = []
+        if t["valeur_stock"] is not None:
+            cartes.append(("Valeur du stock", f"{fmt(t['valeur_stock'])} {dev}", f"au prix de vente : {fmt(t['valeur_vente'])}", False))
+        cartes += [
+            ("Articles actifs", fmt(t["nb_articles"]), "dans le catalogue", False),
+            ("En alerte", fmt(t["alertes"]), "au stock minimum ou en dessous", t["alertes"] > 0),
+            ("En rupture", fmt(t["ruptures"]), "articles suivis à zéro", t["ruptures"] > 0),
+            ("Entrées du mois", fmt(t["entrees_mois"]["nb"]) + " bon(s)",
+             f"{fmt(t['entrees_mois']['valeur'])} {dev}" if t["entrees_mois"]["valeur"] is not None else "", False),
+            ("Sorties du mois", fmt(t["sorties_mois"]["nb"]) + " bon(s)",
+             f"{fmt(t['sorties_mois']['valeur'])} {dev}" if t["sorties_mois"]["valeur"] is not None else "", False),
+        ]
+        for i, (ti, v, n, al) in enumerate(cartes):
+            carte_kpi(self.cartes, ti, v, n, al).grid(row=0, column=i, sticky="nsew", padx=(0 if i == 0 else 8, 0))
+            self.cartes.columnconfigure(i, weight=1)
+        self.t_depots.remplir([(d["id"], [d["code"], d["nom"], GENRES_DEPOT[d["genre"]], fmt(d["nb_articles"]),
+                                          "" if d["valeur"] is None else fmt(d["valeur"])], ()) for d in t["par_depot"]])
+        self.t_top.remplir([(a["id"], [f"{a['designation']} {a['dimension']}".strip(), f"{fmt_qte(a['quantite'])} {a['unite']}",
+                                       "" if a["valeur"] is None else fmt(a["valeur"])], ()) for a in t["top_sorties"]])
+        self.t_bons.remplir([(b["id"], [date_fr(b["date"]), b["numero"], GENRES[b["genre"]], b["motif_libelle"],
+                                        b["depot"] + (f" → {b['depot_dest']}" if b["depot_dest"] else ""),
+                                        "" if b["valeur"] is None else fmt(b["valeur"]), b["utilisateur"]],
+                              ("annule",) if b["annule"] else ()) for b in t["derniers_bons"]])
+
+
+# ================================================================ articles
+COLONNES_ARTICLES = [("ref", "Référence", 110, "w"), ("des", "Désignation", 250, "w"), ("dim", "Dimension", 110, "w"),
+                     ("fam", "Famille", 190, "w"), ("u", "Unité", 60, "center"), ("q", "Quantité", 90, "e"),
+                     ("tot", "Total tous empl.", 100, "e"), ("min", "Minimum", 75, "e"), ("cump", "Coût moyen", 95, "e"),
+                     ("val", "Valeur", 110, "e"), ("pv", "Prix de vente", 95, "e")]
+
+
+class EcranArticles(Ecran):
+    titre = "Articles et stock"
+    sous_titre = "Recherchez par référence, désignation, diamètre, marque ou code-barres. Double-clic : fiche complète et stock par emplacement."
+
+    def __init__(self, parent, app):
+        super().__init__(parent, app)
+        f = self.barre()
+        ttk.Label(f, text="Rechercher").pack(side="left")
+        self.recherche = tk.StringVar()
+        e = ttk.Entry(f, textvariable=self.recherche, width=30)
+        e.pack(side="left", padx=(6, 12))
+        e.focus_set()
+        self._apres = None
+        self.recherche.trace_add("write", lambda *a: self._planifier())
+        ttk.Label(f, text="Famille").pack(side="left")
+        self.famille = Choix(f, choix_familles(self.base, TOUS), largeur=26, sur_changement=self.actualiser)
+        self.famille.pack(side="left", padx=(6, 12))
+        ttk.Label(f, text="Emplacement").pack(side="left")
+        self.depot = Choix(f, choix_depots(self.base, avec_tous=True), largeur=22, sur_changement=self.actualiser)
+        self.depot.pack(side="left", padx=(6, 12))
+        self.filtre = Choix(f, [("", "Tous les articles"), ("en_stock", "En stock"), ("alerte", "En alerte (≤ minimum)"),
+                                ("rupture", "En rupture (0)")], largeur=20, sur_changement=self.actualiser)
+        self.filtre.pack(side="left", padx=(0, 12))
+        self.inactifs = tk.BooleanVar()
+        ttk.Checkbutton(f, text="Inactifs", variable=self.inactifs, command=self.actualiser).pack(side="left")
+        b = self.barre()
+        self.bouton(b, "＋ Nouvel article", self.nouveau, "articles.ecrire", "Accent.TButton")
+        self.bouton(b, "Modifier", self.modifier, "articles.ecrire")
+        self.bouton(b, "Fiche et historique", self.fiche)
+        self.bouton(b, "Désactiver / réactiver", self.basculer, "articles.ecrire")
+        self.bouton(b, "Exporter Excel", self.exporter, "rapports.voir", cote="right")
+        self.bouton(b, "Imprimer", self.imprimer, "rapports.voir", cote="right")
+        self.bouton(b, "Modèle Excel", lambda: proposer_modele(self, "article"), "import.faire", cote="right")
+        self.bouton(b, "Coller une liste", self.coller_liste, "import.faire", cote="right")
+        self.bouton(b, "Importer Excel", self.importer, "import.faire", cote="right")
+        self.voir_prix = self.base.a_droit("prix.voir")
+        cols = COLONNES_ARTICLES if self.voir_prix else [c for c in COLONNES_ARTICLES if c[0] not in ("cump", "val")]
+        self.tableau = Tableau(self, cols, hauteur=20, sur_double_clic=self.fiche)
+        self.tableau.pack(fill="both", expand=True)
+        self.pied = ttk.Label(self, style="Info.TLabel")
+        self.pied.pack(anchor="w", pady=(6, 0))
+        self.lignes = []
+        self.actualiser()
+
+    def _planifier(self):
+        if self._apres:
+            self.after_cancel(self._apres)
+        self._apres = self.after(250, self.actualiser)
+
+    @action
+    def actualiser(self):
+        self._apres = None
+        self.lignes = self.base.liste_articles(self.recherche.get(), self.famille.valeur(), self.depot.valeur(), self.filtre.valeur(),
+                                               self.inactifs.get())
+        res, valeur = [], 0
+        for a in self.lignes:
+            tag = () if a["actif"] else ("inactif",)
+            if a["statut"] == "rupture" and (a["seuil"] or a["total"] < 0):
+                tag += ("rupture",)
+            elif a["statut"] == "alerte":
+                tag += ("alerte",)
+            v = [a["reference"], a["designation"], a["dimension"], a["famille"], a["unite"], fmt_qte(a["quantite"]),
+                 fmt_qte(a["total"]), fmt_qte(a["seuil"]) if a["seuil"] else ""]
+            if self.voir_prix:
+                v += [fmt(a["cump"]), fmt(a["valeur"])]
+                valeur += a["valeur"] or 0
+            v.append(fmt(a["prix_vente"]) if a["prix_vente"] else "")
+            res.append((a["id"], v, tag))
+        self.tableau.remplir(res)
+        dep = self.depot.valeur()
+        texte = f"{len(res)} article(s)" + (f" — quantités dans « {self.depot.get().split(' — ', 1)[-1]} »" if dep else " — quantités tous emplacements")
+        if self.voir_prix:
+            texte += f" — valeur : {fmt(valeur)} {self.base.devise()}"
+        self.pied.config(text=texte)
+
+    def _champs(self, a=None):
+        champs = [("reference", "Référence (vide = automatique)", "texte"), ("designation", "Désignation *", "texte"),
+                  ("famille_id", "Famille", "choix", choix_familles(self.base)),
+                  ("dimension", "Dimension / diamètre", "texte"), ("marque", "Marque", "texte"),
+                  ("unite_id", "Unité *", "choix", [(u["id"], f"{u['nom']} ({u['code']})") for u in self.base.liste_unites()]),
+                  ("colis_nom", "Colis (carton, palette…)", "texte"), ("colis_qte", "Quantité par colis", "nombre"),
+                  ("code_barres", "Code-barres", "texte"), ("seuil", "Stock minimum (alerte)", "nombre")]
+        if self.base.a_droit("prix.ecrire"):
+            champs += [("prix_achat", "Prix d'achat", "nombre"), ("prix_vente", "Prix de vente", "nombre")]
+        champs += [("fournisseur_id", "Fournisseur habituel", "choix", choix_fournisseurs(self.base)), ("note", "Note", "zone")]
+        return champs
+
+    @action
+    def nouveau(self):
+        pce = self.base.trouver_unite("pce")
+        valeurs = {"unite_id": pce["id"] if pce else None, "famille_id": self.famille.valeur()}
+
+        def valider(v):
+            return self.base.ajouter_article(**v)
+
+        aid = demander(self, "Nouvel article", self._champs(), valeurs, valider)
+        if aid:
+            self.actualiser()
+            self.tableau.selectionner(aid)
+
+    @action
+    def modifier(self):
+        aid = self.tableau.selection_id()
+        if not aid:
+            raise ValueError("Choisissez d'abord un article dans la liste.")
+        a = self.base.article(aid)
+        valeurs = {k: a[k] for k in ("reference", "designation", "famille_id", "dimension", "marque", "unite_id", "colis_nom",
+                                     "code_barres", "fournisseur_id", "note")}
+        for k in ("colis_qte", "seuil", "prix_achat", "prix_vente"):
+            valeurs[k] = fmt_qte(a[k]) if a.get(k) else ""
+
+        def valider(v):
+            self.base.modifier_article(aid, **v)
+            return aid
+
+        if demander(self, f"Modifier « {a['designation']} »", self._champs(a), valeurs, valider):
+            self.actualiser()
+
+    @action
+    def basculer(self):
+        aid = self.tableau.selection_id()
+        if not aid:
+            raise ValueError("Choisissez d'abord un article.")
+        a = self.base.article(aid)
+        if a["actif"] and not messagebox.askyesno("Désactiver", f"Désactiver « {a['designation']} » ?\nIl n'apparaîtra plus dans les "
+                                                  "listes ni dans les bons (son historique est conservé).", parent=self):
+            return
+        self.base.activer_article(aid, not a["actif"])
+        self.actualiser()
+
+    def fiche(self):
+        aid = self.tableau.selection_id()
+        if aid:
+            FicheArticle(self, aid)
+
+    @action
+    def importer(self):
+        importer_articles(self)
+        self.actualiser()
+
+    @action
+    def coller_liste(self):
+        CollerListe(self)
+
+    def _rapport(self):
+        dev = self.base.devise()
+        colonnes = [("Référence", "t"), ("Désignation", "t"), ("Dimension", "t"), ("Famille", "t"), ("Unité", "c"),
+                    ("Quantité", "q"), ("Minimum", "q")]
+        if self.voir_prix:
+            colonnes += [("Coût moyen", "m"), (f"Valeur ({dev})", "m")]
+        colonnes.append(("Prix de vente", "m"))
+        lignes, total = [], 0
+        for a in self.lignes:
+            l = [a["reference"], a["designation"], a["dimension"], a["famille"], a["unite"], a["quantite"], a["seuil"] or None]
+            if self.voir_prix:
+                l += [a["cump"], a["valeur"]]
+                total += a["valeur"] or 0
+            l.append(a["prix_vente"] or None)
+            lignes.append(l)
+        totaux = None
+        if self.voir_prix:
+            totaux = [f"{len(lignes)} article(s)"] + [None] * (len(colonnes) - 3) + [total, None]
+        dep = self.depot.get() if self.depot.valeur() else "Tous les emplacements"
+        return {"titre": "LISTE DES ARTICLES", "sous_titre": f"{dep} · {self.famille.get() if self.famille.valeur() else 'Toutes familles'}"
+                f" · au {datetime.date.today():%d/%m/%Y}", "colonnes": colonnes, "lignes": lignes, "totaux": totaux, "paysage": True}
+
+    @action
+    def imprimer(self):
+        sortir_rapport(self, self._rapport(), "html")
+
+    @action
+    def exporter(self):
+        sortir_rapport(self, self._rapport(), "excel")
+
+
+class FicheArticle(tk.Toplevel):
+    """Fiche d'un article : informations, stock par emplacement, historique des mouvements."""
+
+    def __init__(self, ecran, article_id):
+        super().__init__(ecran)
+        self.ecran, self.base, self.aid = ecran, ecran.base, article_id
+        a = self.base.article(article_id)
+        self.title(f"{a['reference']} — {a['designation']}")
+        self.configure(background=theme.BLEU_PALE)
+        self.transient(ecran.winfo_toplevel())
+        c = ttk.Frame(self, padding=16)
+        c.pack(fill="both", expand=True)
+        ttk.Label(c, text=f"{a['designation']}  {a['dimension']}".strip(), style="Titre.TLabel").pack(anchor="w")
+        infos = [f"Référence : {a['reference']}", f"Unité : {a['unite_nom']}", f"Famille : {a['famille'] or '—'}"]
+        if a["marque"]:
+            infos.append(f"Marque : {a['marque']}")
+        if a["colis_qte"]:
+            infos.append(f"{a['colis_nom']} de {fmt_qte(a['colis_qte'])} {a['unite']}")
+        if a["code_barres"]:
+            infos.append(f"Code-barres : {a['code_barres']}")
+        ttk.Label(c, text="   ·   ".join(infos), style="SousTitre.TLabel").pack(anchor="w")
+        ligne2 = [f"Stock total : {fmt_qte(a['total'])} {a['unite']}", f"Minimum : {fmt_qte(a['seuil'])}"]
+        if a["cump"] is not None:
+            ligne2 += [f"Coût moyen : {fmt(a['cump'])}", f"Dernier prix d'achat : {fmt(a['prix_achat'])}", f"Valeur : {fmt(a['valeur'])} {self.base.devise()}"]
+        if a["prix_vente"]:
+            ligne2.append(f"Prix de vente : {fmt(a['prix_vente'])}")
+        if a["fournisseur"]:
+            ligne2.append(f"Fournisseur : {a['fournisseur']}")
+        ttk.Label(c, text="   ·   ".join(ligne2), style="Info.TLabel").pack(anchor="w", pady=(2, 10))
+        corps = ttk.Frame(c)
+        corps.pack(fill="both", expand=True)
+        g = ttk.LabelFrame(corps, text=" Stock par emplacement ", padding=6)
+        g.pack(side="left", fill="y", padx=(0, 10))
+        t = Tableau(g, [("e", "Emplacement", 170, "w"), ("q", "Quantité", 90, "e")], hauteur=14)
+        t.pack(fill="both", expand=True)
+        t.remplir([(s["depot_id"], [f"{s['code']} — {s['nom']}", fmt_qte(s["quantite"])],
+                    ("rupture",) if s["quantite"] < 0 else (("gras",) if s["quantite"] > 0 else ())) for s in a["stocks"]])
+        d = ttk.LabelFrame(corps, text=" Historique des mouvements (du plus récent) ", padding=6)
+        d.pack(side="left", fill="both", expand=True)
+        self.hist = Tableau(d, [("date", "Date", 85, "w"), ("bon", "Bon", 120, "w"), ("motif", "Motif", 170, "w"),
+                                ("emp", "Emplacement", 150, "w"), ("q", "Mouvement", 85, "e"), ("apres", "Stock après", 85, "e"),
+                                ("tiers", "Fournisseur / client", 150, "w"), ("par", "Par", 110, "w")], hauteur=14,
+                            sur_double_clic=self._ouvrir_bon)
+        self.hist.pack(fill="both", expand=True)
+        self._bons = {}
+        lignes = []
+        if self.base.a_droit("bons.voir"):
+            for h in self.base.historique_article(article_id, limite=500):
+                motif = MOTIFS.get(h["genre"], {}).get(h["motif"], h["motif"]) + (" (annulation)" if h["annulation"] else "")
+                tags = ("annule",) if h["annule"] else (("positif",) if h["quantite"] > 0 else ())
+                self._bons[h["id"]] = h["bon_id"]
+                lignes.append((h["id"], [date_fr(h["date"]), h["numero"], motif, h["depot"],
+                                         ("+" if h["quantite"] > 0 else "") + fmt_qte(h["quantite"]), fmt_qte(h["stock_apres"]),
+                                         h["fournisseur"] or h["tiers"] or "", h["utilisateur"]], tags))
+        self.hist.remplir(lignes)
+        ttk.Button(c, text="Fermer", command=self.destroy).pack(anchor="e", pady=(10, 0))
+        self.bind("<Escape>", lambda e: self.destroy())
+        centrer(self, ecran.winfo_toplevel(), 1150, 560)
+
+    def _ouvrir_bon(self):
+        mid = self.hist.selection_id()
+        if mid in self._bons:
+            ouvrir_bon(self, self.base, self._bons[mid])
+
+
+def proposer_modele(parent, genre):
+    nom = "modele_articles.xlsx" if genre == "article" else "modele_fournisseurs.xlsx"
+    chemin = filedialog.asksaveasfilename(parent=parent, title="Enregistrer le modèle Excel", defaultextension=".xlsx",
+                                          initialfile=nom, filetypes=[("Classeur Excel", "*.xlsx"), ("Fichier CSV", "*.csv")])
+    if not chemin:
+        return
+    try:
+        tableur.ecrire_modele(chemin, genre)
+    except OSError as e:
+        messagebox.showerror("Modèle", str(e), parent=parent)
+        return
+    if messagebox.askyesno("Modèle enregistré", f"Modèle enregistré :\n{chemin}\n\nRemplissez-le dans Excel (une ligne par article), "
+                           "enregistrez-le, puis utilisez « Importer Excel ».\n\nL'ouvrir maintenant ?", parent=parent):
+        ouvrir_fichier(chemin)
+
+
+def _resume_import(parent, r, quoi="article(s)"):
+    msg = f"{r['ok']} {quoi} créé(s)."
+    if r.get("maj"):
+        msg += f"\n{r['maj']} mis à jour."
+    if r.get("ignores"):
+        msg += f"\n{r['ignores']} déjà présent(s), ignoré(s)."
+    if r.get("bons"):
+        msg += f"\n{len(r['bons'])} bon(s) de stock initial enregistré(s)."
+    if r["erreurs"]:
+        apercu = "\n".join(f"ligne {n} : {m}" for n, m in r["erreurs"][:15])
+        msg += f"\n\n{len(r['erreurs'])} ligne(s) non importée(s) :\n{apercu}" + ("\n…" if len(r["erreurs"]) > 15 else "")
+    (messagebox.showwarning if r["erreurs"] else messagebox.showinfo)("Import terminé", msg, parent=parent)
+
+
+def importer_articles(ecran):
+    base = ecran.base
+    chemin = filedialog.askopenfilename(parent=ecran, title="Choisir le fichier Excel des articles",
+                                        filetypes=[("Excel ou CSV", "*.xlsx *.xlsm *.csv *.txt"), ("Tous les fichiers", "*.*")])
+    if not chemin:
+        return
+    depots = base.liste_depots()
+    extra = {}
+    for d in depots:
+        extra[d["nom"]] = f"stock@{d['id']}"
+        extra[d["code"]] = f"stock@{d['id']}"
+        extra[f"stock {d['nom']}"] = f"stock@{d['id']}"
+        extra[f"stock {d['code']}"] = f"stock@{d['id']}"
+    try:
+        lignes, colonnes, ligne_entete = tableur.reconnaitre(tableur.lire_tableau(chemin), tableur.MAP_ARTICLES, extra)
+    except ValueError as e:
+        messagebox.showerror("Import", f"Impossible de lire ce fichier : {e}.\n\nUtilisez le bouton « Modèle Excel » pour voir les "
+                             "colonnes attendues.", parent=ecran)
+        return
+    if "designation" not in colonnes:
+        messagebox.showerror("Import", "La colonne « Désignation » (nom de l'article) est introuvable dans ce fichier.", parent=ecran)
+        return
+    libelles = {"reference": "Référence", "designation": "Désignation", "famille": "Famille", "sous_famille": "Sous-famille",
+                "marque": "Marque", "dimension": "Dimension", "unite": "Unité", "colis_nom": "Colis", "colis_qte": "Qté par colis",
+                "code_barres": "Code-barres", "seuil": "Minimum", "prix_achat": "Prix d'achat", "prix_vente": "Prix de vente",
+                "fournisseur": "Fournisseur", "stock": "Stock initial", "note": "Note"}
+    noms_depots = {f"stock@{d['id']}": d["nom"] for d in depots}
+    reconnues = ", ".join(f"« {orig} » → {libelles.get(cle) or 'stock ' + noms_depots.get(cle, cle)}" for cle, orig in colonnes.items())
+    champs = [("info", f"{len(lignes)} ligne(s) trouvée(s) sous l'en-tête (ligne {ligne_entete}).\nColonnes reconnues : {reconnues}", "info")]
+    if "stock" in colonnes:
+        champs.append(("depot", "Le « Stock initial » va dans", "choix", choix_depots(base)))
+    champs.append(("maj", "Mettre à jour les articles déjà présents (même référence) au lieu de les ignorer", "case"))
+    rep = demander(ecran, "Importer des articles", champs, {}, bouton="Importer")
+    if not rep:
+        return
+    r = base.importer_articles(lignes, depot_id=rep.get("depot") if isinstance(rep, dict) else None,
+                               mettre_a_jour=bool(rep.get("maj")) if isinstance(rep, dict) else False)
+    _resume_import(ecran, r)
+
+
+class CollerListe(tk.Toplevel):
+    """« Simple liste » : le client a ses articles sur papier ou dans un message — on colle ou on tape la liste."""
+
+    def __init__(self, ecran):
+        super().__init__(ecran)
+        self.ecran, self.base = ecran, ecran.base
+        self.title("Saisie rapide d'une liste d'articles")
+        self.configure(background=theme.BLEU_PALE)
+        self.transient(ecran.winfo_toplevel())
+        c = ttk.Frame(self, padding=16)
+        c.pack(fill="both", expand=True)
+        ttk.Label(c, text="Une ligne par article. Pour indiquer la quantité en stock, terminez la ligne par « ; quantité ».\n"
+                          "Exemple :  Ciment CPJ 45 ; 200   ·   Coude PVC 32 ; 150   ·   Robinet laiton 1/2",
+                  wraplength=640, justify="left").pack(anchor="w")
+        self.texte = tk.Text(c, width=80, height=16, font=(theme.POLICE, 10), relief="solid", bd=1)
+        self.texte.pack(fill="both", expand=True, pady=8)
+        g = ttk.Frame(c)
+        g.pack(fill="x")
+        ttk.Label(g, text="Unité").grid(row=0, column=0, sticky="w")
+        self.unite = Choix(g, [(u["id"], f"{u['nom']} ({u['code']})") for u in self.base.liste_unites()],
+                           (self.base.trouver_unite("pce") or {}).get("id"), largeur=24)
+        self.unite.grid(row=0, column=1, sticky="w", padx=(6, 16))
+        ttk.Label(g, text="Famille").grid(row=0, column=2, sticky="w")
+        self.famille = Choix(g, choix_familles(self.base), largeur=28)
+        self.famille.grid(row=0, column=3, sticky="w", padx=(6, 16))
+        ttk.Label(g, text="Quantités dans").grid(row=1, column=0, sticky="w", pady=(6, 0))
+        self.depot = Choix(g, choix_depots(self.base), largeur=24)
+        self.depot.grid(row=1, column=1, sticky="w", padx=(6, 16), pady=(6, 0))
+        b = ttk.Frame(c)
+        b.pack(fill="x", pady=(10, 0))
+        ttk.Button(b, text="Fermer", command=self.destroy).pack(side="right", padx=(6, 0))
+        ttk.Button(b, text="Créer les articles", style="Accent.TButton", command=self.creer).pack(side="right")
+        centrer(self, ecran.winfo_toplevel())
+        self.grab_set()
+        self.texte.focus_set()
+
+    @action
+    def creer(self):
+        lignes = tableur.lire_liste_texte(self.texte.get("1.0", "end"))
+        if not lignes:
+            raise ValueError("La liste est vide.")
+        u = next((x for x in self.base.liste_unites() if x["id"] == self.unite.valeur()), None)
+        fam = next((f for f in self.base.liste_familles() if f["id"] == self.famille.valeur()), None)
+        for l in lignes:
+            l["unite"] = u["code"] if u else "pce"
+            if fam:
+                if fam["parent_id"]:
+                    parent = next(f for f in self.base.liste_familles() if f["id"] == fam["parent_id"])
+                    l["famille"], l["sous_famille"] = parent["nom"], fam["nom"]
+                else:
+                    l["famille"] = fam["nom"]
+        if not messagebox.askyesno("Créer les articles", f"Créer {len(lignes)} article(s) ?", parent=self):
+            return
+        r = self.base.importer_articles(lignes, depot_id=self.depot.valeur())
+        _resume_import(self, r)
+        if r["ok"]:
+            self.texte.delete("1.0", "end")
+            self.ecran.actualiser()
+
+
+# ================================================================ bons
+TEXTES_GENRE = {
+    "entree": ("Entrées de stock", "Réceptions fournisseurs, retours clients, reprise du stock initial.", "＋ Nouvelle entrée"),
+    "sortie": ("Sorties de stock", "Ventes au comptoir, livraisons sur chantier, casse, pertes, usage interne, retours fournisseurs.", "－ Nouvelle sortie"),
+    "transfert": ("Transferts", "Marchandise déplacée d'un magasin ou d'un dépôt vers un autre (le stock total ne change pas).", "⇄ Nouveau transfert"),
+    "ajustement": ("Ajustements d'inventaire", "Corrections de stock issues des inventaires validés.", None),
+}
+
+
+class EcranBons(Ecran):
+    def __init__(self, parent, app, genre):
+        self.genre = genre
+        self.titre, self.sous_titre, nouveau = TEXTES_GENRE[genre]
+        super().__init__(parent, app)
+        f = self.barre()
+        du, au = periode_defaut(30)
+        ttk.Label(f, text="Du").pack(side="left")
+        self.du = tk.StringVar(value=du)
+        ttk.Entry(f, textvariable=self.du, width=11).pack(side="left", padx=(4, 8))
+        ttk.Label(f, text="au").pack(side="left")
+        self.au = tk.StringVar(value=au)
+        ttk.Entry(f, textvariable=self.au, width=11).pack(side="left", padx=(4, 12))
+        ttk.Label(f, text="Emplacement").pack(side="left")
+        self.depot = Choix(f, choix_depots(self.base, avec_tous=True), largeur=22, sur_changement=self.actualiser)
+        self.depot.pack(side="left", padx=(6, 12))
+        ttk.Label(f, text="Rechercher").pack(side="left")
+        self.recherche = tk.StringVar()
+        e = ttk.Entry(f, textvariable=self.recherche, width=22)
+        e.pack(side="left", padx=(6, 8))
+        e.bind("<Return>", lambda ev: self.actualiser())
+        ttk.Button(f, text="Afficher", command=self.actualiser).pack(side="left")
+        b = self.barre()
+        if nouveau:
+            self.bouton(b, nouveau, lambda: app.nouveau_bon(genre), db.DROIT_GENRE[genre], "Accent.TButton")
+        self.bouton(b, "Voir / imprimer", self.imprimer)
+        self.bouton(b, "Annuler le bon…", self.annuler, "bons.annuler", "Danger.TButton")
+        self.bouton(b, "Exporter Excel", self.exporter, "rapports.voir", cote="right")
+        cols = [("date", "Date", 85, "w"), ("num", "N°", 120, "w"), ("motif", "Motif", 190, "w")]
+        if genre == "transfert":
+            cols += [("dep", "Départ", 170, "w"), ("arr", "Arrivée", 170, "w")]
+        else:
+            cols += [("dep", "Emplacement", 170, "w"), ("tiers", "Fournisseur / client", 190, "w")]
+        cols += [("piece", "Pièce", 100, "w"), ("nb", "Lignes", 60, "e"), ("val", "Valeur", 110, "e"), ("par", "Saisi par", 120, "w"),
+                 ("etat", "État", 160, "w")]
+        self.tableau = Tableau(self, cols, hauteur=20, sur_double_clic=self.imprimer)
+        self.tableau.pack(fill="both", expand=True)
+        self.pied = ttk.Label(self, style="Info.TLabel")
+        self.pied.pack(anchor="w", pady=(6, 0))
+        self.bons = []
+        self.actualiser()
+
+    @action
+    def actualiser(self):
+        debut, fin = lire_periode(self.du.get(), self.au.get())
+        self.bons = self.base.liste_bons(self.genre, debut, fin, self.depot.valeur(), self.recherche.get())
+        lignes, total = [], 0
+        for b in self.bons:
+            v = [date_fr(b["date"]), b["numero"], b["motif_libelle"], b["depot"]]
+            v += [b["depot_dest"] or ""] if self.genre == "transfert" else [b["fournisseur"] or b["tiers"] or ""]
+            etat = f"ANNULÉ — {b['motif_annulation']}" if b["annule"] else "Validé"
+            v += [b["reference_externe"], b["nb_lignes"], "" if b["valeur"] is None else fmt(b["valeur"]), b["utilisateur"], etat]
+            if not b["annule"] and b["valeur"] is not None:
+                total += b["valeur"]
+            lignes.append((b["id"], v, ("annule",) if b["annule"] else ()))
+        self.tableau.remplir(lignes)
+        texte = f"{len(lignes)} bon(s) du {self.du.get()} au {self.au.get()}"
+        if self.base.a_droit("prix.voir"):
+            texte += f" — valeur (hors annulés) : {fmt(total)} {self.base.devise()}"
+        self.pied.config(text=texte)
+
+    def imprimer(self):
+        bid = self.tableau.selection_id()
+        if bid:
+            ouvrir_bon(self, self.base, bid)
+
+    @action
+    def annuler(self):
+        bid = self.tableau.selection_id()
+        if not bid:
+            raise ValueError("Choisissez d'abord un bon.")
+        b = self.base.bon(bid)
+        if b["annule"]:
+            raise ValueError("Ce bon est déjà annulé.")
+        rep = demander(self, f"Annuler le bon {b['numero']}", [
+            ("info", "L'annulation remet le stock dans l'état d'avant ce bon (mouvements inverses). Le bon reste visible, "
+                     "marqué ANNULÉ, avec votre nom et le motif. Cette opération ne peut pas être défaite.", "info"),
+            ("motif", "Motif de l'annulation *", "texte")], bouton="Annuler le bon",
+            valider=lambda v: self.base.annuler_bon(bid, v["motif"]) or True)
+        if rep:
+            self.actualiser()
+
+    @action
+    def exporter(self):
+        lignes = self.base.rapport_mouvements(*lire_periode(self.du.get(), self.au.get()), depot_id=self.depot.valeur(), genre=self.genre,
+                                              inclure_annules=False)
+        entetes = ["Date", "N°", "Motif", "Emplacement", "Arrivée", "Fournisseur / client", "Référence", "Désignation", "Dimension",
+                   "Quantité", "Unité", "Prix / coût", "Montant", "Saisi par"]
+        data = [[date_fr(l["date"]), l["numero"], l["motif_libelle"], l["depot"], l["depot_dest"] or "", l["fournisseur"] or l["tiers"] or "",
+                 l["reference"], l["designation"], l["dimension"], l["quantite"], l["unite"], l["prix_unitaire"], l["montant"],
+                 l["utilisateur"]] for l in lignes]
+        exporter_excel(self, self.titre, {"nom": self.titre, "titres": [self.base.parametres()["nom"],
+                                                                        f"{self.titre} du {self.du.get()} au {self.au.get()}"],
+                                          "entetes": entetes, "lignes": data, "formats": {9: "quantite"}})
+
+
+class SaisieBon(tk.Toplevel):
+    """Saisie d'un bon d'entrée, de sortie ou de transfert : en-tête, recherche d'article, lignes, enregistrement."""
+
+    def __init__(self, app, genre, apres=None):
+        super().__init__(app)
+        self.app, self.base, self.genre, self.apres = app, app.base, genre, apres
+        self.withdraw()
+        self.title({"entree": "Nouvelle entrée de stock", "sortie": "Nouvelle sortie de stock", "transfert": "Nouveau transfert"}[genre])
+        self.configure(background=theme.BLEU_PALE)
+        self.transient(app)
+        self.lignes = []  # {article, quantite, prix}
+        self.article = None
+        self.voir_prix = self.base.a_droit("prix.voir")
+        c = ttk.Frame(self, padding=(14, 10))
+        c.pack(fill="both", expand=True)
+        # ---- en-tête
+        h = ttk.LabelFrame(c, text=" Informations du bon ", padding=8)
+        h.pack(fill="x")
+        ttk.Label(h, text="Motif").grid(row=0, column=0, sticky="w")
+        self.motif = Choix(h, list(MOTIFS[genre].items()), largeur=30, sur_changement=self._motif_change)
+        self.motif.grid(row=0, column=1, sticky="w", padx=(6, 18), pady=3)
+        ttk.Label(h, text="Date").grid(row=0, column=2, sticky="w")
+        self.date = tk.StringVar(value=datetime.date.today().strftime("%d/%m/%Y"))
+        ttk.Entry(h, textvariable=self.date, width=12).grid(row=0, column=3, sticky="w", padx=(6, 18))
+        ttk.Label(h, text="Départ" if genre == "transfert" else "Magasin / dépôt").grid(row=1, column=0, sticky="w")
+        depots = choix_depots(self.base)
+        self.depot = Choix(h, depots, app.dernier_depot.get(genre), largeur=30, sur_changement=self._depot_change)
+        self.depot.grid(row=1, column=1, sticky="w", padx=(6, 18), pady=3)
+        self.depot_dest = None
+        if genre == "transfert":
+            ttk.Label(h, text="Arrivée").grid(row=1, column=2, sticky="w")
+            self.depot_dest = Choix(h, depots, depots[1][0] if len(depots) > 1 else None, largeur=30)
+            self.depot_dest.grid(row=1, column=3, columnspan=2, sticky="w", padx=(6, 18))
+        self.fournisseur = None
+        self.lbl_fourn = ttk.Label(h, text="Fournisseur")
+        if genre in ("entree", "sortie"):
+            self.lbl_fourn.grid(row=2, column=0, sticky="w")
+            self.fournisseur = Choix(h, choix_fournisseurs(self.base), largeur=30)
+            self.fournisseur.grid(row=2, column=1, sticky="w", padx=(6, 4), pady=3)
+            if self.base.a_droit("fournisseurs.ecrire"):
+                ttk.Button(h, text="＋", width=3, command=self._nouveau_fournisseur).grid(row=2, column=1, sticky="e", padx=(0, 18))
+            ttk.Label(h, text="Client / chantier" if genre == "sortie" else "Client (retour)").grid(row=1, column=2, sticky="w")
+            self.tiers = tk.StringVar()
+            ttk.Entry(h, textvariable=self.tiers, width=32).grid(row=1, column=3, columnspan=2, sticky="w", padx=(6, 18))
+        else:
+            self.tiers = tk.StringVar()
+        ttk.Label(h, text="N° de pièce (BL, facture)").grid(row=2, column=2, sticky="w")
+        self.piece = tk.StringVar()
+        ttk.Entry(h, textvariable=self.piece, width=20).grid(row=2, column=3, sticky="w", padx=(6, 18))
+        ttk.Label(h, text="Note").grid(row=3, column=0, sticky="w")
+        self.note = tk.StringVar()
+        ttk.Entry(h, textvariable=self.note, width=90).grid(row=3, column=1, columnspan=4, sticky="we", padx=(6, 0), pady=3)
+        # ---- ajout d'article
+        m = ttk.LabelFrame(c, text=" Ajouter un article ", padding=8)
+        m.pack(fill="x", pady=(8, 0))
+        self.selecteur = SelecteurArticle(m, self.base, self._choisir, depot_id=self.depot.valeur(), hauteur=6)
+        self.selecteur.grid(row=0, column=0, rowspan=4, sticky="nsew", padx=(0, 14))
+        m.columnconfigure(0, weight=1)
+        d = ttk.Frame(m)
+        d.grid(row=0, column=1, sticky="nw")
+        self.lbl_article = ttk.Label(d, text="Aucun article choisi", font=(theme.POLICE, 11, "bold"), foreground=theme.MARINE, wraplength=360)
+        self.lbl_article.grid(row=0, column=0, columnspan=3, sticky="w")
+        self.lbl_stock = ttk.Label(d, text="", foreground="#35594b", wraplength=360, justify="left")
+        self.lbl_stock.grid(row=1, column=0, columnspan=3, sticky="w", pady=(2, 8))
+        ttk.Label(d, text="Quantité").grid(row=2, column=0, sticky="w")
+        self.qte = tk.StringVar()
+        self.e_qte = ttk.Entry(d, textvariable=self.qte, width=12, font=(theme.POLICE, 12, "bold"), justify="right")
+        self.e_qte.grid(row=2, column=1, sticky="w", padx=6)
+        self.e_qte.bind("<Return>", lambda e: self.ajouter())
+        self.unite = Choix(d, [], largeur=22)
+        self.unite.grid(row=2, column=2, sticky="w")
+        self.prix = tk.StringVar()
+        self.e_prix = None
+        if genre == "entree" and self.voir_prix:
+            self.lbl_prix = ttk.Label(d, text="Prix d'achat")
+            self.lbl_prix.grid(row=3, column=0, sticky="w", pady=(6, 0))
+            self.e_prix = ttk.Entry(d, textvariable=self.prix, width=12, justify="right")
+            self.e_prix.grid(row=3, column=1, sticky="w", padx=6, pady=(6, 0))
+            self.e_prix.bind("<Return>", lambda e: self.ajouter())
+            ttk.Label(d, text="par unité choisie", foreground="#56756a").grid(row=3, column=2, sticky="w", pady=(6, 0))
+        ttk.Button(d, text="Ajouter au bon  ↓", style="Accent.TButton", command=self.ajouter).grid(row=4, column=0, columnspan=3, sticky="we", pady=(10, 0))
+        # ---- lignes
+        cols = [("ref", "Référence", 110, "w"), ("des", "Désignation", 300, "w"), ("q", "Quantité", 90, "e"), ("u", "Unité", 60, "center")]
+        if self.voir_prix:
+            cols += [("p", "Prix / coût", 100, "e"), ("m", "Montant", 110, "e")]
+        if genre != "entree":
+            cols += [("dispo", "Disponible", 90, "e")]
+        self.tableau = Tableau(c, cols, hauteur=8, sur_double_clic=self.modifier_ligne)
+        self.tableau.pack(fill="both", expand=True, pady=(8, 0))
+        b = ttk.Frame(c)
+        b.pack(fill="x", pady=(6, 0))
+        ttk.Button(b, text="Retirer la ligne", command=self.retirer).pack(side="left")
+        ttk.Button(b, text="Modifier la quantité", command=self.modifier_ligne).pack(side="left", padx=6)
+        self.total = ttk.Label(b, style="Total.TLabel")
+        self.total.pack(side="left", padx=20)
+        ttk.Button(b, text="Fermer", command=self.fermer).pack(side="right")
+        ttk.Button(b, text="Enregistrer et imprimer", command=lambda: self.enregistrer(True)).pack(side="right", padx=6)
+        ttk.Button(b, text="✔ Enregistrer le bon", style="Accent.TButton", command=self.enregistrer).pack(side="right")
+        self.protocol("WM_DELETE_WINDOW", self.fermer)
+        self.bind("<Escape>", lambda e: self.fermer())
+        self._motif_change()
+        self._maj_total()
+        centrer(self, app, min(1200, app.winfo_screenwidth() - 40), min(800, app.winfo_screenheight() - 80))
+        self.deiconify()
+        self.grab_set()
+        self.after(100, self.selecteur.entree.focus_set)
+
+    # -- en-tête
+    def _motif_change(self):
+        if self.fournisseur is None:
+            return
+        motif = self.motif.valeur()
+        actif = motif in ("achat", "retour_fournisseur") or self.genre == "entree"
+        self.fournisseur.configure(state="readonly" if actif else "disabled")
+        self.lbl_fourn.configure(text="Fournisseur *" if motif == "achat" else "Fournisseur")
+
+    def _depot_change(self):
+        self.selecteur.depot_id = self.depot.valeur()
+        self.selecteur.rechercher()
+        self._afficher()
+        if self.article:
+            self._choisir(self.base.article(self.article["id"]), garder=True)
+
+    @action
+    def _nouveau_fournisseur(self):
+        fid = demander(self, "Nouveau fournisseur", [("nom", "Nom *", "texte"), ("telephone", "Téléphone", "texte"), ("adresse", "Adresse", "texte")],
+                       valider=lambda v: self.base.ajouter_fournisseur(**v))
+        if fid:
+            self.fournisseur.definir(choix_fournisseurs(self.base), fid)
+
+    # -- article
+    def _dispo(self, article):
+        did = self.depot.valeur()
+        return next((s["quantite"] for s in article["stocks"] if s["depot_id"] == did), 0.0)
+
+    def _choisir(self, a, garder=False):
+        self.article = a
+        self.lbl_article.config(text=f"{a['reference']} — {a['designation']} {a['dimension']}".strip())
+        dispo = self._dispo(a)
+        info = f"Disponible ici : {fmt_qte(dispo)} {a['unite']}   ·   total : {fmt_qte(a['total'])} {a['unite']}"
+        if a["cump"] is not None:
+            info += f"\nCoût moyen : {fmt(a['cump'])}   ·   dernier prix d'achat : {fmt(a['prix_achat'])}"
+        deja = sum(l["quantite"] for l in self.lignes if l["article"]["id"] == a["id"])
+        if deja:
+            info += f"\nDéjà dans ce bon : {fmt_qte(deja)} {a['unite']}"
+        self.lbl_stock.config(text=info)
+        unites = [(1.0, f"{a['unite_nom']} ({a['unite']})")]
+        if a["colis_qte"]:
+            unites.append((float(a["colis_qte"]), f"{a['colis_nom']} de {fmt_qte(a['colis_qte'])}"))
+        self.unite.definir(unites, 1.0)
+        if not garder:
+            self.qte.set("")
+            if self.e_prix is not None:
+                self.prix.set(fmt_qte(a["prix_achat"]) if a["prix_achat"] else "")
+        self.e_qte.focus_set()
+        self.e_qte.select_range(0, "end")
+
+    @action
+    def ajouter(self):
+        a = self.article
+        if not a:
+            raise ValueError("Choisissez d'abord un article (recherche à gauche).")
+        facteur = self.unite.valeur() or 1.0
+        q = nombre_import(self.qte.get(), 0) * facteur
+        if q <= 0:
+            raise ValueError("Saisissez une quantité supérieure à zéro.")
+        if not a["decimale"] and abs(q - round(q)) > 1e-9:
+            raise ValueError(f"« {a['designation']} » se compte en {a['unite_nom'].lower()} : quantité entière obligatoire.")
+        prix = 0.0
+        if self.e_prix is not None and self.prix.get().strip():
+            prix = nombre_import(self.prix.get(), 0) / facteur
+            if prix < 0:
+                raise ValueError("Le prix ne peut pas être négatif.")
+        if self.genre != "entree" and not self.base.stock_negatif_autorise():
+            deja = sum(l["quantite"] for l in self.lignes if l["article"]["id"] == a["id"])
+            dispo = self._dispo(a)
+            if deja + q > dispo + 1e-9:
+                raise ValueError(f"Stock insuffisant : {fmt_qte(dispo)} {a['unite']} disponible(s) dans cet emplacement"
+                                 + (f", dont {fmt_qte(deja)} déjà dans ce bon." if deja else "."))
+        for l in self.lignes:
+            if l["article"]["id"] == a["id"] and abs(l["prix"] - prix) < 1e-9:
+                l["quantite"] = round(l["quantite"] + q, 3)
+                break
+        else:
+            self.lignes.append({"article": a, "quantite": round(q, 3), "prix": prix})
+        self.article = None
+        self.lbl_article.config(text="Aucun article choisi")
+        self.lbl_stock.config(text="")
+        self.qte.set("")
+        self.prix.set("")
+        self._afficher()
+        self.selecteur.vider()
+
+    def _afficher(self):
+        res = []
+        for i, l in enumerate(self.lignes):
+            a = l["article"]
+            prix = l["prix"] if l["prix"] > 0 else (a["cump"] or 0)
+            v = [a["reference"], f"{a['designation']} {a['dimension']}".strip(), fmt_qte(l["quantite"]), a["unite"]]
+            if self.voir_prix:
+                v += [fmt(prix), fmt(prix * l["quantite"])]
+            tags = ()
+            if self.genre != "entree":
+                dispo = self._dispo(a)
+                v.append(fmt_qte(dispo))
+                if l["quantite"] > dispo + 1e-9:
+                    tags = ("rupture",)
+            res.append((i, v, tags))
+        self.tableau.remplir(res, garder_selection=False)
+        self._maj_total()
+
+    def _maj_total(self):
+        n = len(self.lignes)
+        texte = f"{n} ligne(s)"
+        if self.voir_prix:
+            total = sum((l["prix"] if l["prix"] > 0 else (l["article"]["cump"] or 0)) * l["quantite"] for l in self.lignes)
+            texte += f"   ·   Valeur : {fmt(total)} {self.base.devise()}"
+        self.total.config(text=texte)
+
+    def retirer(self):
+        i = self.tableau.selection_id()
+        if i is not None and 0 <= i < len(self.lignes):
+            del self.lignes[i]
+            self._afficher()
+
+    @action
+    def modifier_ligne(self):
+        i = self.tableau.selection_id()
+        if i is None or not (0 <= i < len(self.lignes)):
+            return
+        l = self.lignes[i]
+        champs = [("quantite", f"Quantité ({l['article']['unite']})", "nombre")]
+        valeurs = {"quantite": fmt_qte(l["quantite"])}
+        if self.e_prix is not None:
+            champs.append(("prix", f"Prix d'achat par {l['article']['unite']}", "nombre"))
+            valeurs["prix"] = fmt_qte(l["prix"]) if l["prix"] else ""
+
+        def valider(v):
+            q = nombre_import(v["quantite"], 0)
+            if q <= 0:
+                raise ValueError("Quantité invalide.")
+            if not l["article"]["decimale"] and abs(q - round(q)) > 1e-9:
+                raise ValueError("Quantité entière obligatoire pour cette unité.")
+            return {"quantite": round(q, 3), "prix": nombre_import(v.get("prix"), 0) if "prix" in v else l["prix"]}
+
+        r = demander(self, "Modifier la ligne", champs, valeurs, valider)
+        if isinstance(r, dict):
+            l.update(r)
+            self._afficher()
+
+    # -- enregistrement
+    def fermer(self):
+        if self.lignes and not messagebox.askyesno("Fermer", "Le bon n'est pas enregistré. Fermer quand même ?", parent=self):
+            return
+        self.destroy()
+
+    @action
+    def enregistrer(self, imprimer=False):
+        if not self.lignes:
+            raise ValueError("Ajoutez au moins un article au bon.")
+        lignes = [{"article_id": l["article"]["id"], "quantite": l["quantite"], "prix_unitaire": l["prix"]} for l in self.lignes]
+        fournisseur = self.fournisseur.valeur() if self.fournisseur is not None and str(self.fournisseur.cget("state")) != "disabled" else None
+        bid = self.base.creer_bon(self.genre, self.motif.valeur(), self.depot.valeur(), lignes, date=self.date.get(),
+                                  depot_dest_id=self.depot_dest.valeur() if self.depot_dest else None, fournisseur_id=fournisseur,
+                                  tiers=self.tiers.get(), reference_externe=self.piece.get(), note=self.note.get())
+        self.app.dernier_depot[self.genre] = self.depot.valeur()
+        numero = self.base.bon(bid)["numero"]
+        self.lignes = []
+        self.destroy()
+        if imprimer:
+            ouvrir_bon(self.app, self.base, bid)
+        else:
+            self.app.notifier(f"Bon {numero} enregistré.")
+        if self.apres:
+            self.apres()
+
+
+# ================================================================ inventaires
+STATUTS_INV = {"en_cours": "En cours", "valide": "Validé", "abandonne": "Abandonné"}
+
+
+class EcranInventaires(Ecran):
+    titre = "Inventaires"
+    sous_titre = ("1. Ouvrez un inventaire sur un emplacement (tout, ou une famille)  ·  2. Imprimez la fiche de comptage  ·  "
+                  "3. Comptez et saisissez les quantités  ·  4. Le responsable contrôle les écarts et valide : le stock est ajusté.")
+
+    def __init__(self, parent, app):
+        super().__init__(parent, app)
+        b = self.barre()
+        self.bouton(b, "＋ Nouvel inventaire", self.nouveau, "inventaire.compter", "Accent.TButton")
+        self.bouton(b, "Saisir le comptage", self.saisir, "inventaire.compter")
+        self.bouton(b, "Fiche de comptage", self.fiche, "inventaire.compter")
+        self.bouton(b, "Écarts (imprimer)", self.ecarts, "inventaire.valider")
+        self.bouton(b, "Exporter les écarts", self.exporter, "inventaire.valider")
+        self.bouton(b, "Abandonner", self.abandonner, "inventaire.valider", "Danger.TButton", cote="right")
+        self.tableau = Tableau(self, [("num", "N°", 120, "w"), ("date", "Ouvert le", 90, "w"), ("emp", "Emplacement", 190, "w"),
+                                      ("fam", "Famille", 170, "w"), ("av", "Comptés", 100, "e"), ("statut", "État", 90, "w"),
+                                      ("par", "Ouvert par", 130, "w"), ("val", "Terminé par", 200, "w")], hauteur=18,
+                               sur_double_clic=self.saisir)
+        self.tableau.pack(fill="both", expand=True)
+        self.actualiser()
+
+    @action
+    def actualiser(self):
+        lignes = []
+        for i in self.base.liste_inventaires():
+            fin = f"{i['valide_par']} le {date_fr(i['valide_le'])}" if i["valide_le"] else ""
+            lignes.append((i["id"], [i["numero"], date_fr(i["date"]), i["depot"], i["famille"] or "Toutes", f"{i['nb_comptes']} / {i['nb']}",
+                                     STATUTS_INV[i["statut"]], i["utilisateur"], fin],
+                           ("gras",) if i["statut"] == "en_cours" else (("annule",) if i["statut"] == "abandonne" else ())))
+        self.tableau.remplir(lignes)
+
+    @action
+    def nouveau(self):
+        rep = demander(self, "Nouvel inventaire", [
+            ("info", "La quantité théorique de chaque article est relevée maintenant : commencez le comptage juste après. "
+                     "Les ventes faites pendant le comptage sont prises en compte à la validation.", "info"),
+            ("depot", "Emplacement à compter", "choix", choix_depots(self.base)),
+            ("famille", "Famille (facultatif)", "choix", choix_familles(self.base, "— Toutes les familles —")),
+            ("note", "Note", "texte")], bouton="Ouvrir l'inventaire",
+            valider=lambda v: self.base.creer_inventaire(v["depot"], v["famille"], v["note"]))
+        if rep:
+            self.actualiser()
+            self.tableau.selectionner(rep)
+            if messagebox.askyesno("Inventaire ouvert", "Inventaire ouvert. Imprimer la fiche de comptage maintenant ?", parent=self):
+                self.fiche()
+
+    def _choisi(self):
+        iid = self.tableau.selection_id()
+        if not iid:
+            raise ValueError("Choisissez d'abord un inventaire dans la liste.")
+        return iid
+
+    @action
+    def saisir(self):
+        SaisieInventaire(self, self._choisi())
+
+    @action
+    def fiche(self):
+        iid = self._choisi()
+        inv = self.base.inventaire(iid)
+        lignes = self.base.lignes_inventaire(iid, avec_theorique=False)
+        documents.ouvrir(inv["numero"] + "_fiche", documents.html_fiche_comptage(inv, lignes, self.entreprise(), self.nom_utilisateur()))
+
+    def _rapport_ecarts(self, iid):
+        inv = self.base.inventaire(iid)
+        lignes = [l for l in self.base.lignes_inventaire(iid, avec_theorique=True) if l["compte"] is not None]
+        r = self.base.resume_inventaire(iid)
+        dev = self.base.devise()
+        colonnes = [("Référence", "t"), ("Désignation", "t"), ("Dimension", "t"), ("Unité", "c"), ("Théorique", "q"), ("Compté", "q"),
+                    ("Écart", "q"), ("Coût", "m"), (f"Valeur de l'écart ({dev})", "m")]
+        data = [[l["reference"], l["designation"], l["dimension"], l["unite"], l["theorique"], l["compte"], l["ecart"], l["cout"],
+                 l["valeur_ecart"]] for l in sorted(lignes, key=lambda x: (x["valeur_ecart"] or 0))]
+        total = sum(l["valeur_ecart"] or 0 for l in lignes)
+        resume = [("Articles comptés", f"{r['comptes']} / {r['nb']}"), ("Écarts", r["ecarts"]), ("Manquants", r["manquants"]),
+                  ("Surplus", r["surplus"])]
+        if r["valeur_manquants"] is not None:
+            resume += [("Valeur des manquants", f"{fmt(r['valeur_manquants'])} {dev}"), ("Valeur des surplus", f"{fmt(r['valeur_surplus'])} {dev}")]
+        return {"titre": "ÉCARTS D'INVENTAIRE", "sous_titre": f"{inv['numero']} · {inv['depot']} · {STATUTS_INV[inv['statut']]}"
+                f" · ouvert le {date_fr(inv['date'])}", "colonnes": colonnes, "lignes": data,
+                "totaux": ["Total"] + [None] * 7 + [total], "resume": resume, "paysage": True}
+
+    @action
+    def ecarts(self):
+        sortir_rapport(self, self._rapport_ecarts(self._choisi()), "html")
+
+    @action
+    def exporter(self):
+        sortir_rapport(self, self._rapport_ecarts(self._choisi()), "excel")
+
+    @action
+    def abandonner(self):
+        iid = self._choisi()
+        if messagebox.askyesno("Abandonner", "Abandonner cet inventaire ? Les comptages saisis seront ignorés et le stock ne changera pas.", parent=self):
+            self.base.abandonner_inventaire(iid)
+            self.actualiser()
+
+
+class SaisieInventaire(tk.Toplevel):
+    def __init__(self, ecran, inv_id):
+        super().__init__(ecran)
+        self.ecran, self.base, self.inv_id = ecran, ecran.base, inv_id
+        self.inv = self.base.inventaire(inv_id)
+        self.withdraw()
+        self.title(f"Comptage — {self.inv['numero']} — {self.inv['depot']}")
+        self.configure(background=theme.BLEU_PALE)
+        self.transient(ecran.winfo_toplevel())
+        self.valider_ok = self.base.a_droit("inventaire.valider")
+        self.voir_prix = self.base.a_droit("prix.voir")
+        c = ttk.Frame(self, padding=14)
+        c.pack(fill="both", expand=True)
+        ttk.Label(c, text=f"Inventaire {self.inv['numero']} — {self.inv['depot']}" + (f" — {self.inv['famille']}" if self.inv["famille"] else ""),
+                  style="Titre.TLabel").pack(anchor="w")
+        f = ttk.Frame(c)
+        f.pack(fill="x", pady=(6, 6))
+        ttk.Label(f, text="Rechercher / scanner").pack(side="left")
+        self.recherche = tk.StringVar()
+        self.e_rech = ttk.Entry(f, textvariable=self.recherche, width=30)
+        self.e_rech.pack(side="left", padx=(6, 12))
+        self.e_rech.bind("<Return>", self._scanner)
+        self._apres = None
+        self.recherche.trace_add("write", lambda *a: self._planifier())
+        filtres = [("", "Tous les articles"), ("a_compter", "Restant à compter"), ("comptes", "Déjà comptés")]
+        if self.valider_ok:
+            filtres.append(("ecarts", "Avec un écart"))
+        self.filtre = Choix(f, filtres, "", largeur=20, sur_changement=self.actualiser)
+        self.filtre.pack(side="left")
+        self.resume = ttk.Label(f, style="Info.TLabel")
+        self.resume.pack(side="right")
+        cols = [("ref", "Référence", 110, "w"), ("des", "Désignation", 280, "w"), ("dim", "Dimension", 110, "w"), ("u", "Unité", 60, "center")]
+        if self.valider_ok:
+            cols += [("th", "Théorique", 90, "e")]
+        cols += [("cpt", "Compté", 90, "e")]
+        if self.valider_ok:
+            cols += [("ec", "Écart", 80, "e")]
+            if self.voir_prix:
+                cols += [("vec", "Valeur écart", 110, "e")]
+        cols += [("par", "Compté par", 120, "w")]
+        self.tableau = Tableau(c, cols, hauteur=16, sur_selection=self._selection)
+        self.tableau.pack(fill="both", expand=True)
+        s = ttk.LabelFrame(c, text=" Saisie ", padding=8)
+        s.pack(fill="x", pady=(8, 0))
+        self.lbl = ttk.Label(s, text="Choisissez un article dans la liste (ou scannez-le).", font=(theme.POLICE, 11, "bold"), foreground=theme.MARINE)
+        self.lbl.pack(side="left")
+        ttk.Button(s, text="Effacer le comptage", command=self.effacer).pack(side="right")
+        ttk.Button(s, text="Enregistrer  ⏎", style="Accent.TButton", command=self.enregistrer).pack(side="right", padx=6)
+        self.qte = tk.StringVar()
+        self.e_qte = ttk.Entry(s, textvariable=self.qte, width=12, font=(theme.POLICE, 12, "bold"), justify="right")
+        self.e_qte.pack(side="right")
+        self.e_qte.bind("<Return>", lambda e: self.enregistrer())
+        ttk.Label(s, text="Quantité comptée").pack(side="right", padx=6)
+        b = ttk.Frame(c)
+        b.pack(fill="x", pady=(8, 0))
+        ttk.Button(b, text="Fermer", command=self.destroy).pack(side="right")
+        if self.valider_ok and self.inv["statut"] == "en_cours":
+            ttk.Button(b, text="✔ Valider l'inventaire…", style="Accent.TButton", command=self.valider).pack(side="right", padx=6)
+        ttk.Button(b, text="Fiche de comptage", command=self.ecran.fiche).pack(side="left")
+        self.lignes = []
+        self.bind("<Escape>", lambda e: self.destroy())
+        self.actualiser()
+        centrer(self, ecran.winfo_toplevel(), min(1150, self.winfo_screenwidth() - 40), min(720, self.winfo_screenheight() - 80))
+        self.deiconify()
+        self.after(100, self.e_rech.focus_set)
+
+    def _planifier(self):
+        if self._apres:
+            self.after_cancel(self._apres)
+        self._apres = self.after(250, self.actualiser)
+
+    @action
+    def actualiser(self):
+        self._apres = None
+        self.lignes = self.base.lignes_inventaire(self.inv_id, self.recherche.get(), self.filtre.valeur())
+        res = []
+        for l in self.lignes:
+            v = [l["reference"], l["designation"], l["dimension"], l["unite"]]
+            if self.valider_ok:
+                v.append(fmt_qte(l["theorique"]))
+            v.append("" if l["compte"] is None else fmt_qte(l["compte"]))
+            tags = ()
+            if self.valider_ok:
+                v.append("" if l["ecart"] is None else (("+" if l["ecart"] > 0 else "") + fmt_qte(l["ecart"])))
+                if self.voir_prix:
+                    v.append("" if l["valeur_ecart"] is None else fmt(l["valeur_ecart"]))
+                if l["ecart"] is not None and abs(l["ecart"]) > 1e-9:
+                    tags = ("rupture",) if l["ecart"] < 0 else ("positif",)
+            v.append(l["compte_par"])
+            res.append((l["article_id"], v, tags))
+        self.tableau.remplir(res)
+        tous = self.base.lignes_inventaire(self.inv_id, avec_theorique=False)
+        faits = sum(1 for l in tous if l["compte"] is not None)
+        self.resume.config(text=f"Comptés : {faits} / {len(tous)} — {STATUTS_INV[self.inv['statut']]}")
+
+    def _selection(self):
+        aid = self.tableau.selection_id()
+        l = next((x for x in self.lignes if x["article_id"] == aid), None)
+        if l:
+            self.lbl.config(text=f"{l['reference']} — {l['designation']} {l['dimension']} ({l['unite']})".strip())
+            self.qte.set("" if l["compte"] is None else fmt_qte(l["compte"]))
+
+    def _scanner(self, _e=None):
+        code = self.recherche.get().strip()
+        try:
+            a = self.base.trouver_article(code)
+        except ValueError:
+            a = None
+        if a and any(l["article_id"] == a["id"] for l in self.base.lignes_inventaire(self.inv_id, avec_theorique=False)):
+            self.recherche.set("")
+            self.actualiser()
+            self.tableau.selectionner(a["id"])
+            self._selection()
+        elif self.lignes:
+            self.actualiser()
+            self.tableau.selectionner(self.lignes[0]["article_id"])
+            self._selection()
+        self.e_qte.focus_set()
+        self.e_qte.select_range(0, "end")
+        return "break"
+
+    @action
+    def enregistrer(self):
+        aid = self.tableau.selection_id()
+        if not aid:
+            raise ValueError("Choisissez d'abord un article dans la liste.")
+        if not self.qte.get().strip():
+            raise ValueError("Saisissez la quantité comptée (0 si l'article est absent).")
+        self.base.saisir_comptage(self.inv_id, aid, self.qte.get())
+        ids = [l["article_id"] for l in self.lignes]
+        suivant = ids[ids.index(aid) + 1] if aid in ids and ids.index(aid) + 1 < len(ids) else None
+        self.actualiser()
+        if suivant and self.tableau.tree.exists(str(suivant)):
+            self.tableau.selectionner(suivant)
+            self._selection()
+        self.e_qte.focus_set()
+        self.e_qte.select_range(0, "end")
+
+    @action
+    def effacer(self):
+        aid = self.tableau.selection_id()
+        if aid:
+            self.base.saisir_comptage(self.inv_id, aid, None)
+            self.qte.set("")
+            self.actualiser()
+
+    @action
+    def valider(self):
+        r = self.base.resume_inventaire(self.inv_id)
+        dev = self.base.devise()
+        texte = (f"Articles comptés : {r['comptes']} sur {r['nb']}\nÉcarts : {r['ecarts']} (manquants : {r['manquants']}, surplus : {r['surplus']})")
+        if r["valeur_manquants"] is not None:
+            texte += f"\nValeur des manquants : {fmt(r['valeur_manquants'])} {dev}\nValeur des surplus : {fmt(r['valeur_surplus'])} {dev}"
+        texte += "\n\nLe stock de l'emplacement sera ajusté par un bon d'ajustement. Cette opération est définitive."
+        champs = [("info", texte, "info")]
+        if r["a_compter"]:
+            champs.append(("zero", f"Considérer les {r['a_compter']} article(s) non compté(s) comme ABSENTS (stock mis à 0). "
+                                   "Sinon, leur stock ne change pas.", "case"))
+        rep = demander(self, "Valider l'inventaire", champs, bouton="Valider et ajuster le stock",
+                       valider=lambda v: {"bon": self.base.valider_inventaire(self.inv_id, bool(v.get("zero")))})
+        if rep:
+            self.destroy()
+            self.ecran.actualiser()
+            bon = rep.get("bon") if isinstance(rep, dict) else None
+            if bon and messagebox.askyesno("Inventaire validé", "Inventaire validé, stock ajusté.\nImprimer le bon d'ajustement ?", parent=self.ecran):
+                ouvrir_bon(self.ecran, self.base, bon)
+            elif not bon:
+                messagebox.showinfo("Inventaire validé", "Inventaire validé : aucun écart, le stock n'a pas changé.", parent=self.ecran)
+
+
+# ================================================================ rapports
+def _cellule_html(v, genre):
+    if v is None or v == "":
+        return ""
+    if genre == "q":
+        return fmt_qte(v) if isinstance(v, (int, float)) else v
+    if genre == "m":
+        return fmt(v) if isinstance(v, (int, float)) else v
+    return v
+
+
+def sortir_rapport(parent, r, mode):
+    """r : {titre, sous_titre, colonnes [(libellé, 't'|'q'|'m'|'c')], lignes, totaux?, resume?, paysage?, note?}.
+    Les lignes de la forme ('groupe', libellé) sont des intertitres."""
+    base = parent.base if hasattr(parent, "base") else parent.app.base
+    entreprise = base.parametres()
+    if mode == "html":
+        colonnes = [(l, "d" if g in ("q", "m") else ("c" if g == "c" else "g")) for l, g in r["colonnes"]]
+        lignes = []
+        for l in r["lignes"]:
+            if isinstance(l, tuple) and l and l[0] == "groupe":
+                lignes.append(l)
+            else:
+                lignes.append([_cellule_html(v, g) for v, (_lib, g) in zip(l, r["colonnes"])])
+        totaux = [_cellule_html(v, g) for v, (_l, g) in zip(r["totaux"], r["colonnes"])] if r.get("totaux") else None
+        html = documents.html_tableau(r["titre"], colonnes, lignes, entreprise, base.user["nom"] if base.user else "",
+                                      r.get("sous_titre", ""), totaux, r.get("resume"), r.get("paysage", False), r.get("note", ""))
+        documents.ouvrir(r["titre"], html)
+    else:
+        formats = {i: ("quantite" if g == "q" else ("montant" if g == "m" else "texte")) for i, (_l, g) in enumerate(r["colonnes"])}
+        lignes = []
+        for l in r["lignes"]:
+            if isinstance(l, tuple) and l and l[0] == "groupe":
+                lignes.append([l[1]] + [None] * (len(r["colonnes"]) - 1))
+            else:
+                lignes.append(list(l))
+        if r.get("totaux"):
+            lignes.append(list(r["totaux"]))
+        titres = [entreprise.get("nom") or "", f"{r['titre'].capitalize()} — {r.get('sous_titre', '')}".replace("<b>", "").replace("</b>", "")]
+        exporter_excel(parent, r["titre"].capitalize(), {"nom": r["titre"].capitalize()[:31], "titres": titres,
+                                                         "entetes": [l for l, _g in r["colonnes"]], "lignes": lignes, "formats": formats})
+
+
+RAPPORTS = [
+    ("etat", "État du stock valorisé", "Quantités, coût moyen et valeur de chaque article, pour un emplacement ou pour tout le stock.",
+     ("depot", "famille", "en_stock")),
+    ("croise", "Stock par magasin et dépôt", "Tableau croisé : une colonne par emplacement (idéal pour répartir la marchandise).",
+     ("famille",)),
+    ("date", "Stock à une date", "Quantités en stock à la fin d'une journée passée (d'après l'historique).", ("date", "depot", "famille")),
+    ("mouvements", "Mouvements de la période", "Toutes les lignes des bons (entrées, sorties, transferts, ajustements).",
+     ("periode", "depot", "genre")),
+    ("sorties", "Sorties par article", "Ce qui sort le plus (quantités et valeurs) : ventes, livraisons, casse…", ("periode", "depot", "motif")),
+    ("achats", "Achats par fournisseur", "Montant des réceptions fournisseurs sur la période.", ("periode",)),
+    ("dormants", "Articles dormants", "Articles en stock qui ne sont pas sortis depuis longtemps (argent immobilisé).", ("jours", "depot")),
+    ("commander", "Articles à commander", "Sous le minimum ou en rupture alors qu'ils se vendent, avec une quantité suggérée.", ()),
+    ("emplacements", "Valeur par emplacement", "Nombre d'articles et valeur du stock de chaque magasin et dépôt.", ()),
+]
+
+
+def construire_rapport(base, cle, p):
+    dev = base.devise()
+    nom_depot = p.get("depot_lib") or "Tous les emplacements"
+    if cle == "etat":
+        lignes = base.liste_articles(famille_id=p.get("famille"), depot_id=p.get("depot"), filtre="en_stock" if p.get("en_stock") else "")
+        data = [[a["reference"], a["designation"], a["dimension"], a["famille"], a["unite"], a["quantite"], a["seuil"] or None,
+                 a["cump"], a["valeur"], "Rupture" if a["statut"] == "rupture" else ("Alerte" if a["statut"] == "alerte" else "")] for a in lignes]
+        total = sum(a["valeur"] or 0 for a in lignes)
+        return {"titre": "ÉTAT DU STOCK VALORISÉ", "sous_titre": f"{nom_depot} · au {datetime.date.today():%d/%m/%Y}",
+                "colonnes": [("Référence", "t"), ("Désignation", "t"), ("Dimension", "t"), ("Famille", "t"), ("Unité", "c"),
+                             ("Quantité", "q"), ("Minimum", "q"), ("Coût moyen", "m"), (f"Valeur ({dev})", "m"), ("État", "c")],
+                "lignes": data, "totaux": [f"{len(data)} article(s)"] + [None] * 7 + [total, None], "paysage": True}
+    if cle == "croise":
+        r = base.stock_par_emplacement(famille_id=p.get("famille"))
+        cols = [("Référence", "t"), ("Désignation", "t"), ("Unité", "c")] + [(d["code"], "q") for d in r["depots"]] + \
+               [("Total", "q"), (f"Valeur ({dev})", "m")]
+        data = [[a["reference"], f"{a['designation']} {a['dimension']}".strip(), a["unite"]] + [q or None for q in a["par_depot"]] +
+                [a["total"], a["valeur"]] for a in r["lignes"]]
+        legende = " · ".join(f"{d['code']} = {d['nom']}" for d in r["depots"])
+        return {"titre": "STOCK PAR MAGASIN ET DÉPÔT", "sous_titre": f"au {datetime.date.today():%d/%m/%Y}", "colonnes": cols, "lignes": data,
+                "totaux": [f"{len(data)} article(s)"] + [None] * (len(cols) - 2) + [sum(a["valeur"] or 0 for a in r["lignes"])],
+                "paysage": True, "note": legende}
+    if cle == "date":
+        d = date_iso(p["date"])
+        lignes = base.stock_a_date(d, p.get("depot"), p.get("famille"))
+        data = [[a["reference"], a["designation"], a["dimension"], a["unite"], a["quantite"], a["cump"], a["valeur"]] for a in lignes]
+        return {"titre": "STOCK À UNE DATE", "sous_titre": f"{nom_depot} · fin de journée du {date_fr(d)}",
+                "colonnes": [("Référence", "t"), ("Désignation", "t"), ("Dimension", "t"), ("Unité", "c"), ("Quantité", "q"),
+                             ("Coût moyen actuel", "m"), (f"Valeur ({dev})", "m")],
+                "lignes": data, "totaux": [f"{len(data)} article(s)", None, None, None, None, None, sum(a["valeur"] or 0 for a in lignes)],
+                "note": "Valeur calculée au coût moyen d'aujourd'hui."}
+    if cle == "mouvements":
+        debut, fin = p["periode"]
+        lignes = base.rapport_mouvements(debut, fin, p.get("depot"), p.get("genre"))
+        data = [[date_fr(l["date"]), l["numero"], GENRES[l["genre"]], l["motif_libelle"],
+                 l["depot"] + (f" → {l['depot_dest']}" if l["depot_dest"] else ""), l["fournisseur"] or l["tiers"] or "",
+                 l["reference"], f"{l['designation']} {l['dimension']}".strip(), l["quantite"], l["unite"], l["prix_unitaire"], l["montant"],
+                 l["utilisateur"]] for l in lignes]
+        return {"titre": "MOUVEMENTS DE STOCK", "sous_titre": f"{nom_depot} · du {date_fr(debut)} au {date_fr(fin)}",
+                "colonnes": [("Date", "t"), ("N°", "t"), ("Type", "t"), ("Motif", "t"), ("Emplacement", "t"), ("Fournisseur / client", "t"),
+                             ("Référence", "t"), ("Désignation", "t"), ("Quantité", "q"), ("Unité", "c"), ("Prix / coût", "m"),
+                             ("Montant", "m"), ("Saisi par", "t")], "lignes": data, "paysage": True}
+    if cle == "sorties":
+        debut, fin = p["periode"]
+        lignes = base.rapport_sorties_par_article(debut, fin, p.get("depot"), p.get("motif"))
+        data = [[a["reference"], a["designation"], a["dimension"], a["unite"], a["nb_bons"], a["quantite"], a["valeur"], a["valeur_vente"]]
+                for a in lignes]
+        return {"titre": "SORTIES PAR ARTICLE", "sous_titre": f"{nom_depot} · du {date_fr(debut)} au {date_fr(fin)}",
+                "colonnes": [("Référence", "t"), ("Désignation", "t"), ("Dimension", "t"), ("Unité", "c"), ("Bons", "q"), ("Quantité", "q"),
+                             (f"Valeur au coût ({dev})", "m"), (f"Valeur au prix de vente ({dev})", "m")], "lignes": data,
+                "totaux": [f"{len(data)} article(s)", None, None, None, None, None, sum(a["valeur"] or 0 for a in lignes),
+                           sum(a["valeur_vente"] or 0 for a in lignes)]}
+    if cle == "achats":
+        debut, fin = p["periode"]
+        lignes = base.rapport_entrees_par_fournisseur(debut, fin)
+        return {"titre": "ACHATS PAR FOURNISSEUR", "sous_titre": f"du {date_fr(debut)} au {date_fr(fin)}",
+                "colonnes": [("Fournisseur", "t"), ("Bons de réception", "q"), (f"Montant ({dev})", "m"), ("Dernière réception", "t")],
+                "lignes": [[l["fournisseur"], l["nb_bons"], l["valeur"], date_fr(l["derniere"])] for l in lignes],
+                "totaux": ["Total", sum(l["nb_bons"] for l in lignes), sum(l["valeur"] or 0 for l in lignes), None]}
+    if cle == "dormants":
+        jours = int(nombre_import(p.get("jours"), 90) or 90)
+        lignes = base.articles_dormants(jours, p.get("depot"))
+        data = [[a["reference"], a["designation"], a["dimension"], a["unite"], a["quantite"], a["valeur"],
+                 date_fr(a["derniere_sortie"]) if a["derniere_sortie"] else "jamais", a["jours"]] for a in lignes]
+        return {"titre": "ARTICLES DORMANTS", "sous_titre": f"{nom_depot} · sans sortie depuis plus de {jours} jours",
+                "colonnes": [("Référence", "t"), ("Désignation", "t"), ("Dimension", "t"), ("Unité", "c"), ("En stock", "q"),
+                             (f"Valeur ({dev})", "m"), ("Dernière sortie", "c"), ("Jours", "q")], "lignes": data,
+                "totaux": [f"{len(data)} article(s)", None, None, None, None, sum(a["valeur"] or 0 for a in lignes), None, None]}
+    if cle == "commander":
+        lignes = base.reapprovisionnement()
+        data, fournisseur = [], None
+        for a in lignes:
+            if a["fournisseur"] != fournisseur:
+                fournisseur = a["fournisseur"]
+                data.append(("groupe", fournisseur))
+            data.append([a["reference"], f"{a['designation']} {a['dimension']}".strip(), a["unite"], a["total"], a["seuil"] or None,
+                         a["conso_mensuelle"] or None, a["suggestion"], a["valeur_suggestion"]])
+        return {"titre": "ARTICLES À COMMANDER", "sous_titre": f"au {datetime.date.today():%d/%m/%Y}",
+                "colonnes": [("Référence", "t"), ("Désignation", "t"), ("Unité", "c"), ("Stock total", "q"), ("Minimum", "q"),
+                             ("Sorties / mois", "q"), ("À commander", "q"), (f"Estimation ({dev})", "m")], "lignes": data,
+                "totaux": [f"{len(lignes)} article(s)", None, None, None, None, None, None, sum(a["valeur_suggestion"] or 0 for a in lignes)],
+                "note": "Quantité suggérée : de quoi tenir un mois de sorties (moyenne des 90 derniers jours) et au moins le double "
+                        "du minimum, moins le stock actuel, arrondie au colis. À ajuster selon vos délais de livraison."}
+    if cle == "emplacements":
+        t = base.tableau_de_bord()
+        return {"titre": "VALEUR PAR EMPLACEMENT", "sous_titre": f"au {datetime.date.today():%d/%m/%Y}",
+                "colonnes": [("Code", "t"), ("Emplacement", "t"), ("Type", "t"), ("Articles en stock", "q"), (f"Valeur ({dev})", "m")],
+                "lignes": [[d["code"], d["nom"], GENRES_DEPOT[d["genre"]], d["nb_articles"], d["valeur"]] for d in t["par_depot"]],
+                "totaux": ["Total", None, None, None, sum(d["valeur"] or 0 for d in t["par_depot"])]}
+    raise ValueError("Rapport inconnu.")
+
+
+class EcranRapports(Ecran):
+    titre = "Rapports"
+    sous_titre = "Choisissez un rapport et ses critères, puis affichez-le (impression ou PDF) ou exportez-le vers Excel."
+
+    def __init__(self, parent, app):
+        super().__init__(parent, app)
+        corps = ttk.Frame(self)
+        corps.pack(fill="both", expand=True)
+        g = ttk.LabelFrame(corps, text=" Rapports ", padding=8)
+        g.pack(side="left", fill="y", padx=(0, 12))
+        self.choix = tk.StringVar(value=RAPPORTS[0][0])
+        for cle, nom, desc, _p in RAPPORTS:
+            ttk.Radiobutton(g, text=nom, value=cle, variable=self.choix, command=self._parametres).pack(anchor="w", pady=3)
+        self.d = ttk.LabelFrame(corps, text=" Critères ", padding=12)
+        self.d.pack(side="left", fill="both", expand=True)
+        self.desc = ttk.Label(self.d, wraplength=520, justify="left", style="Info.TLabel")
+        self.desc.grid(row=0, column=0, columnspan=4, sticky="w", pady=(0, 10))
+        du, au = debut_mois(), datetime.date.today().strftime("%d/%m/%Y")
+        self.w = {}
+        self.v_du, self.v_au = tk.StringVar(value=du), tk.StringVar(value=au)
+        self.v_date = tk.StringVar(value=datetime.date.today().strftime("%d/%m/%Y"))
+        self.v_jours = tk.StringVar(value=self.base.parametres().get("jours_dormant", "90"))
+        self.v_en_stock = tk.BooleanVar(value=True)
+        lignes = [
+            ("periode", "Période du", lambda f: self._periode(f)),
+            ("date", "Date", lambda f: ttk.Entry(f, textvariable=self.v_date, width=12)),
+            ("depot", "Emplacement", lambda f: Choix(f, choix_depots(self.base, avec_tous=True), largeur=30)),
+            ("famille", "Famille", lambda f: Choix(f, choix_familles(self.base, TOUS), largeur=30)),
+            ("genre", "Type de bon", lambda f: Choix(f, [(None, TOUS)] + list(GENRES.items()), largeur=30)),
+            ("motif", "Motif de sortie", lambda f: Choix(f, [(None, TOUS)] + list(MOTIFS["sortie"].items()), largeur=30)),
+            ("jours", "Sans sortie depuis (jours)", lambda f: ttk.Entry(f, textvariable=self.v_jours, width=8)),
+            ("en_stock", "", lambda f: ttk.Checkbutton(f, text="Seulement les articles en stock", variable=self.v_en_stock)),
+        ]
+        for i, (cle, lib, fabrique) in enumerate(lignes, start=1):
+            l = ttk.Label(self.d, text=lib)
+            w = fabrique(self.d)
+            self.w[cle] = (l, w, i)
+        b = ttk.Frame(self.d)
+        b.grid(row=20, column=0, columnspan=4, sticky="w", pady=(16, 0))
+        ttk.Button(b, text="Afficher / imprimer", style="Accent.TButton", command=lambda: self.sortir("html")).pack(side="left")
+        ttk.Button(b, text="Exporter vers Excel", command=lambda: self.sortir("excel")).pack(side="left", padx=8)
+        self._parametres()
+
+    def _periode(self, parent):
+        f = ttk.Frame(parent)
+        ttk.Entry(f, textvariable=self.v_du, width=12).pack(side="left")
+        ttk.Label(f, text="  au  ").pack(side="left")
+        ttk.Entry(f, textvariable=self.v_au, width=12).pack(side="left")
+        return f
+
+    def _parametres(self):
+        cle = self.choix.get()
+        _c, nom, desc, params = next(r for r in RAPPORTS if r[0] == cle)
+        self.desc.config(text=f"{nom} — {desc}")
+        for k, (l, w, i) in self.w.items():
+            if k in params:
+                l.grid(row=i, column=0, sticky="w", pady=4, padx=(0, 10))
+                w.grid(row=i, column=1, sticky="w", pady=4)
+            else:
+                l.grid_remove()
+                w.grid_remove()
+
+    @action
+    def sortir(self, mode):
+        cle = self.choix.get()
+        params = next(r for r in RAPPORTS if r[0] == cle)[3]
+        p = {}
+        if "periode" in params:
+            p["periode"] = lire_periode(self.v_du.get(), self.v_au.get())
+        if "date" in params:
+            p["date"] = self.v_date.get()
+        for k in ("depot", "famille", "genre", "motif"):
+            if k in params:
+                p[k] = self.w[k][1].valeur()
+        if p.get("depot"):
+            p["depot_lib"] = self.w["depot"][1].get()
+        if "jours" in params:
+            p["jours"] = self.v_jours.get()
+        if "en_stock" in params:
+            p["en_stock"] = self.v_en_stock.get()
+        sortir_rapport(self, construire_rapport(self.base, cle, p), mode)
+
+
+# ================================================================ alertes
+class EcranAlertes(Ecran):
+    titre = "Alertes et commandes"
+    sous_titre = "Articles à commander (regroupés par fournisseur), ruptures et articles qui dorment en stock."
+
+    def __init__(self, parent, app):
+        super().__init__(parent, app)
+        b = self.barre()
+        ttk.Button(b, text="⟳ Actualiser", command=self.actualiser).pack(side="left")
+        ttk.Button(b, text="Imprimer l'onglet", command=lambda: self.sortir("html")).pack(side="right")
+        ttk.Button(b, text="Exporter Excel", command=lambda: self.sortir("excel")).pack(side="right", padx=6)
+        self.onglets = ttk.Notebook(self)
+        self.onglets.pack(fill="both", expand=True)
+        self.t_cmd = Tableau(self.onglets, [("four", "Fournisseur", 170, "w"), ("ref", "Référence", 110, "w"), ("des", "Désignation", 260, "w"),
+                                            ("u", "Unité", 60, "center"), ("tot", "Stock total", 90, "e"), ("min", "Minimum", 80, "e"),
+                                            ("conso", "Sorties / mois", 100, "e"), ("cmd", "À commander", 100, "e"),
+                                            ("val", "Estimation", 110, "e")], hauteur=18)
+        self.t_rup = Tableau(self.onglets, [("ref", "Référence", 110, "w"), ("des", "Désignation", 280, "w"), ("fam", "Famille", 200, "w"),
+                                            ("u", "Unité", 60, "center"), ("tot", "Stock total", 90, "e"), ("min", "Minimum", 80, "e"),
+                                            ("four", "Fournisseur", 170, "w")], hauteur=18)
+        self.t_dor = Tableau(self.onglets, [("ref", "Référence", 110, "w"), ("des", "Désignation", 280, "w"), ("q", "En stock", 90, "e"),
+                                            ("u", "Unité", 60, "center"), ("val", "Valeur", 110, "e"), ("der", "Dernière sortie", 110, "center"),
+                                            ("j", "Jours", 70, "e")], hauteur=18)
+        self.onglets.add(self.t_cmd, text="  À commander  ")
+        self.onglets.add(self.t_rup, text="  En alerte / rupture  ")
+        self.onglets.add(self.t_dor, text="  Dormants  ")
+        self.actualiser()
+
+    @action
+    def actualiser(self):
+        cmd = self.base.reapprovisionnement()
+        self.t_cmd.remplir([(a["id"], [a["fournisseur"], a["reference"], f"{a['designation']} {a['dimension']}".strip(), a["unite"],
+                                       fmt_qte(a["total"]), fmt_qte(a["seuil"]) if a["seuil"] else "",
+                                       fmt_qte(a["conso_mensuelle"]) if a["conso_mensuelle"] else "", fmt_qte(a["suggestion"]),
+                                       "" if a["valeur_suggestion"] is None else fmt(a["valeur_suggestion"])],
+                             ("rupture",) if a["total"] <= 0 else ("alerte",)) for a in cmd])
+        rup = [a for a in self.base.liste_articles(filtre="alerte") if a["seuil"] or a["total"] < 0]
+        self.t_rup.remplir([(a["id"], [a["reference"], f"{a['designation']} {a['dimension']}".strip(), a["famille"], a["unite"],
+                                       fmt_qte(a["total"]), fmt_qte(a["seuil"]) if a["seuil"] else "", a["fournisseur"] or ""],
+                             ("rupture",) if a["total"] <= 0 else ("alerte",)) for a in rup])
+        dor = self.base.articles_dormants()
+        self.t_dor.remplir([(a["id"], [a["reference"], f"{a['designation']} {a['dimension']}".strip(), fmt_qte(a["quantite"]), a["unite"],
+                                       "" if a["valeur"] is None else fmt(a["valeur"]),
+                                       date_fr(a["derniere_sortie"]) if a["derniere_sortie"] else "jamais", a["jours"] or ""], ())
+                            for a in dor])
+        self.onglets.tab(0, text=f"  À commander ({len(cmd)})  ")
+        self.onglets.tab(1, text=f"  En alerte / rupture ({len(rup)})  ")
+        self.onglets.tab(2, text=f"  Dormants ({len(dor)})  ")
+
+    @action
+    def sortir(self, mode):
+        i = self.onglets.index("current")
+        if i == 0:
+            r = construire_rapport(self.base, "commander", {})
+        elif i == 2:
+            r = construire_rapport(self.base, "dormants", {"jours": self.base.parametres().get("jours_dormant", "90")})
+        else:
+            rup = [a for a in self.base.liste_articles(filtre="alerte") if a["seuil"] or a["total"] < 0]
+            r = {"titre": "ARTICLES EN ALERTE ET EN RUPTURE", "sous_titre": f"au {datetime.date.today():%d/%m/%Y}",
+                 "colonnes": [("Référence", "t"), ("Désignation", "t"), ("Famille", "t"), ("Unité", "c"), ("Stock total", "q"),
+                              ("Minimum", "q"), ("Fournisseur", "t")],
+                 "lignes": [[a["reference"], f"{a['designation']} {a['dimension']}".strip(), a["famille"], a["unite"], a["total"],
+                             a["seuil"] or None, a["fournisseur"] or ""] for a in rup]}
+        sortir_rapport(self, r, mode)
+
+
+# ================================================================ fournisseurs
+class EcranFournisseurs(Ecran):
+    titre = "Fournisseurs"
+
+    def __init__(self, parent, app):
+        super().__init__(parent, app)
+        f = self.barre()
+        ttk.Label(f, text="Rechercher").pack(side="left")
+        self.recherche = tk.StringVar()
+        e = ttk.Entry(f, textvariable=self.recherche, width=30)
+        e.pack(side="left", padx=6)
+        self.recherche.trace_add("write", lambda *a: self.actualiser())
+        self.inactifs = tk.BooleanVar()
+        ttk.Checkbutton(f, text="Afficher les inactifs", variable=self.inactifs, command=self.actualiser).pack(side="left", padx=10)
+        b = self.barre()
+        self.bouton(b, "＋ Nouveau fournisseur", self.nouveau, "fournisseurs.ecrire", "Accent.TButton")
+        self.bouton(b, "Modifier", self.modifier, "fournisseurs.ecrire")
+        self.bouton(b, "Désactiver / réactiver", self.basculer, "fournisseurs.ecrire")
+        self.bouton(b, "Exporter Excel", self.exporter, "rapports.voir", cote="right")
+        self.bouton(b, "Modèle Excel", lambda: proposer_modele(self, "fournisseur"), "import.faire", cote="right")
+        self.bouton(b, "Importer Excel", self.importer, "import.faire", cote="right")
+        self.tableau = Tableau(self, [("nom", "Nom", 230, "w"), ("tel", "Téléphone", 150, "w"), ("mail", "E-mail", 190, "w"),
+                                      ("adr", "Adresse", 220, "w"), ("ifu", "IFU", 120, "w"), ("note", "Note", 200, "w")], hauteur=20,
+                               sur_double_clic=self.modifier)
+        self.tableau.pack(fill="both", expand=True)
+        self.actualiser()
+
+    CHAMPS = [("nom", "Nom *", "texte"), ("telephone", "Téléphone", "texte"), ("email", "E-mail", "texte"), ("adresse", "Adresse", "texte"),
+              ("ifu", "IFU", "texte"), ("note", "Note", "zone")]
+
+    @action
+    def actualiser(self):
+        self.liste = self.base.liste_fournisseurs(self.recherche.get(), not self.inactifs.get())
+        self.tableau.remplir([(f["id"], [f["nom"], f["telephone"], f["email"], f["adresse"], f["ifu"], f["note"]],
+                               () if f["actif"] else ("inactif",)) for f in self.liste])
+
+    @action
+    def nouveau(self):
+        if demander(self, "Nouveau fournisseur", self.CHAMPS, valider=lambda v: self.base.ajouter_fournisseur(**v)):
+            self.actualiser()
+
+    @action
+    def modifier(self):
+        fid = self.tableau.selection_id()
+        if not fid or not self.base.a_droit("fournisseurs.ecrire"):
+            return
+        f = next(x for x in self.liste if x["id"] == fid)
+        if demander(self, f"Modifier « {f['nom']} »", self.CHAMPS, dict(f), valider=lambda v: self.base.modifier_fournisseur(fid, **v) or True):
+            self.actualiser()
+
+    @action
+    def basculer(self):
+        fid = self.tableau.selection_id()
+        if fid:
+            f = next(x for x in self.liste if x["id"] == fid)
+            self.base.activer_fournisseur(fid, not f["actif"])
+            self.actualiser()
+
+    @action
+    def importer(self):
+        chemin = filedialog.askopenfilename(parent=self, title="Choisir le fichier des fournisseurs",
+                                            filetypes=[("Excel ou CSV", "*.xlsx *.xlsm *.csv *.txt"), ("Tous les fichiers", "*.*")])
+        if not chemin:
+            return
+        lignes, colonnes, _n = tableur.reconnaitre(tableur.lire_tableau(chemin), tableur.MAP_FOURNISSEURS)
+        if "nom" not in colonnes:
+            raise ValueError("La colonne « Nom » est introuvable dans ce fichier.")
+        _resume_import(self, self.base.importer_fournisseurs(lignes), "fournisseur(s)")
+        self.actualiser()
+
+    @action
+    def exporter(self):
+        exporter_excel(self, "Fournisseurs", {"nom": "Fournisseurs", "entetes": ["Nom", "Téléphone", "E-mail", "Adresse", "IFU", "Note"],
+                                              "lignes": self.tableau.lignes_affichees(), "formats": {i: "texte" for i in range(6)}})
+
+
+# ================================================================ magasins et dépôts
+class EcranDepots(Ecran):
+    titre = "Magasins et dépôts"
+    sous_titre = "Chaque emplacement a son propre stock. Les transferts déplacent la marchandise de l'un à l'autre."
+
+    def __init__(self, parent, app):
+        super().__init__(parent, app)
+        b = self.barre()
+        self.bouton(b, "＋ Nouvel emplacement", self.nouveau, "depots.gerer", "Accent.TButton")
+        self.bouton(b, "Modifier", self.modifier, "depots.gerer")
+        self.bouton(b, "Désactiver / réactiver", self.basculer, "depots.gerer")
+        self.tableau = Tableau(self, [("code", "Code", 70, "w"), ("nom", "Nom", 220, "w"), ("genre", "Type", 90, "w"),
+                                      ("adr", "Adresse", 220, "w"), ("resp", "Responsable", 160, "w"), ("tel", "Téléphone", 130, "w"),
+                                      ("nb", "Articles en stock", 120, "e"), ("val", "Valeur", 120, "e"), ("etat", "État", 80, "w")],
+                               hauteur=18, sur_double_clic=self.modifier)
+        self.tableau.pack(fill="both", expand=True)
+        self.actualiser()
+
+    @action
+    def actualiser(self):
+        stats = {d["id"]: d for d in self.base.tableau_de_bord()["par_depot"]} if self.base.a_droit("tableau.voir") else {}
+        self.liste = self.base.liste_depots(actifs_seulement=False)
+        lignes = []
+        for d in self.liste:
+            s = stats.get(d["id"], {})
+            lignes.append((d["id"], [d["code"], d["nom"], GENRES_DEPOT[d["genre"]], d["adresse"], d["responsable"], d["telephone"],
+                                     fmt(s.get("nb_articles", 0)) if s else "", fmt(s["valeur"]) if s.get("valeur") is not None else "",
+                                     "Actif" if d["actif"] else "Désactivé"], () if d["actif"] else ("inactif",)))
+        self.tableau.remplir(lignes)
+
+    def _champs(self):
+        return [("nom", "Nom *", "texte"), ("genre", "Type", "choix", list(GENRES_DEPOT.items())), ("code", "Code court (ex. M1, D2)", "texte"),
+                ("adresse", "Adresse", "texte"), ("responsable", "Responsable", "texte"), ("telephone", "Téléphone", "texte")]
+
+    @action
+    def nouveau(self):
+        if demander(self, "Nouvel emplacement", self._champs(), {"genre": "magasin"}, valider=lambda v: self.base.ajouter_depot(**v)):
+            self.actualiser()
+            self.app.reconstruire_menu()
+
+    @action
+    def modifier(self):
+        did = self.tableau.selection_id()
+        if not did or not self.base.a_droit("depots.gerer"):
+            return
+        d = dict(self.base.depot(did))
+        if demander(self, f"Modifier « {d['nom']} »", self._champs(), d, valider=lambda v: self.base.modifier_depot(did, **v) or True):
+            self.actualiser()
+
+    @action
+    def basculer(self):
+        did = self.tableau.selection_id()
+        if did:
+            d = self.base.depot(did)
+            self.base.activer_depot(did, not d["actif"])
+            self.actualiser()
+
+
+# ================================================================ familles et unités
+class EcranReferentiel(Ecran):
+    titre = "Familles et unités"
+    sous_titre = "Deux niveaux de familles (famille › sous-famille). Une unité « à décimales » accepte 2,5 (tonne, m³, kg…), sinon entier."
+
+    def __init__(self, parent, app):
+        super().__init__(parent, app)
+        corps = ttk.Frame(self)
+        corps.pack(fill="both", expand=True)
+        g = ttk.LabelFrame(corps, text=" Familles ", padding=8)
+        g.pack(side="left", fill="both", expand=True, padx=(0, 10))
+        bg = ttk.Frame(g)
+        bg.pack(fill="x", pady=(0, 6))
+        ttk.Button(bg, text="＋ Famille", command=lambda: self.ajouter_famille(False)).pack(side="left")
+        ttk.Button(bg, text="＋ Sous-famille", command=lambda: self.ajouter_famille(True)).pack(side="left", padx=6)
+        ttk.Button(bg, text="Renommer", command=self.renommer).pack(side="left")
+        ttk.Button(bg, text="Supprimer", command=self.supprimer_famille, style="Danger.TButton").pack(side="left", padx=6)
+        self.arbre = ttk.Treeview(g, show="tree", height=20)
+        self.arbre.pack(fill="both", expand=True)
+        d = ttk.LabelFrame(corps, text=" Unités ", padding=8)
+        d.pack(side="left", fill="both", expand=True)
+        bd = ttk.Frame(d)
+        bd.pack(fill="x", pady=(0, 6))
+        ttk.Button(bd, text="＋ Unité", command=self.ajouter_unite).pack(side="left")
+        ttk.Button(bd, text="Modifier", command=self.modifier_unite).pack(side="left", padx=6)
+        ttk.Button(bd, text="Supprimer", command=self.supprimer_unite, style="Danger.TButton").pack(side="left")
+        self.t_unites = Tableau(d, [("code", "Code", 80, "w"), ("nom", "Nom", 220, "w"), ("dec", "Décimales", 90, "center")], hauteur=20,
+                                sur_double_clic=self.modifier_unite)
+        self.t_unites.pack(fill="both", expand=True)
+        self.actualiser()
+
+    @action
+    def actualiser(self):
+        self.arbre.delete(*self.arbre.get_children())
+        for f in self.base.liste_familles():
+            parent = str(f["parent_id"]) if f["parent_id"] else ""
+            self.arbre.insert(parent, "end", iid=str(f["id"]), text=f["nom"], open=False)
+        self.unites = self.base.liste_unites()
+        self.t_unites.remplir([(u["id"], [u["code"], u["nom"], "Oui" if u["decimale"] else "Non"], ()) for u in self.unites])
+
+    def _famille_choisie(self):
+        s = self.arbre.selection()
+        return int(s[0]) if s else None
+
+    @action
+    def ajouter_famille(self, sous):
+        parent = 0
+        if sous:
+            fid = self._famille_choisie()
+            if not fid:
+                raise ValueError("Choisissez d'abord la famille qui recevra la sous-famille.")
+            f = next(x for x in self.base.liste_familles() if x["id"] == fid)
+            parent = f["parent_id"] or f["id"]
+        if demander(self, "Nouvelle sous-famille" if sous else "Nouvelle famille", [("nom", "Nom *", "texte")],
+                    valider=lambda v: self.base.ajouter_famille(v["nom"], parent)):
+            self.actualiser()
+
+    @action
+    def renommer(self):
+        fid = self._famille_choisie()
+        if fid:
+            f = next(x for x in self.base.liste_familles() if x["id"] == fid)
+            if demander(self, "Renommer", [("nom", "Nouveau nom", "texte")], {"nom": f["nom"]},
+                        valider=lambda v: self.base.renommer_famille(fid, v["nom"]) or True):
+                self.actualiser()
+
+    @action
+    def supprimer_famille(self):
+        fid = self._famille_choisie()
+        if fid and messagebox.askyesno("Supprimer", "Supprimer cette famille (et ses sous-familles) ?", parent=self):
+            self.base.supprimer_famille(fid)
+            self.actualiser()
+
+    @action
+    def ajouter_unite(self):
+        if demander(self, "Nouvelle unité", [("code", "Code court (ex. bobine)", "texte"), ("nom", "Nom", "texte"),
+                                             ("decimale", "Accepte les quantités à virgule (2,5)", "case")],
+                    valider=lambda v: self.base.ajouter_unite(**v)):
+            self.actualiser()
+
+    @action
+    def modifier_unite(self):
+        uid = self.t_unites.selection_id()
+        if uid:
+            u = next(x for x in self.unites if x["id"] == uid)
+            if demander(self, f"Unité « {u['code']} »", [("nom", "Nom", "texte"), ("decimale", "Accepte les quantités à virgule (2,5)", "case")],
+                        {"nom": u["nom"], "decimale": u["decimale"]}, valider=lambda v: self.base.modifier_unite(uid, **v) or True):
+                self.actualiser()
+
+    @action
+    def supprimer_unite(self):
+        uid = self.t_unites.selection_id()
+        if uid and messagebox.askyesno("Supprimer", "Supprimer cette unité ?", parent=self):
+            self.base.supprimer_unite(uid)
+            self.actualiser()
+
+
+# ================================================================ utilisateurs
+class EcranUtilisateurs(Ecran):
+    titre = "Utilisateurs"
+    sous_titre = "Chaque personne a son propre compte : toutes les opérations sont signées de son nom dans le journal."
+
+    def __init__(self, parent, app):
+        super().__init__(parent, app)
+        b = self.barre()
+        ttk.Button(b, text="＋ Nouvel utilisateur", style="Accent.TButton", command=self.nouveau).pack(side="left")
+        ttk.Button(b, text="Modifier", command=self.modifier).pack(side="left", padx=6)
+        ttk.Button(b, text="Réinitialiser le mot de passe", command=self.mdp).pack(side="left")
+        ttk.Button(b, text="Nouveau code de secours", command=self.secours).pack(side="right")
+        ttk.Button(b, text="Tableau des droits", command=self.droits).pack(side="right", padx=6)
+        self.tableau = Tableau(self, [("login", "Identifiant", 140, "w"), ("nom", "Nom", 220, "w"), ("role", "Rôle", 200, "w"),
+                                      ("etat", "État", 90, "w"), ("cree", "Créé le", 140, "w")], hauteur=16, sur_double_clic=self.modifier)
+        self.tableau.pack(fill="both", expand=True)
+        self.actualiser()
+
+    @action
+    def actualiser(self):
+        self.liste = self.base.liste_utilisateurs()
+        self.tableau.remplir([(u["id"], [u["login"], u["nom"], droits.ROLES.get(u["role"], u["role"]), "Actif" if u["actif"] else "Désactivé",
+                                         date_fr(u["cree_le"])], () if u["actif"] else ("inactif",)) for u in self.liste])
+
+    @action
+    def nouveau(self):
+        def valider(v):
+            if v["mdp"] != v["mdp2"]:
+                raise ValueError("Les deux mots de passe ne sont pas identiques.")
+            return self.base.creer_utilisateur(v["login"], v["nom"], v["role"], v["mdp"])
+
+        if demander(self, "Nouvel utilisateur", [("nom", "Nom complet *", "texte"), ("login", "Identifiant de connexion *", "texte"),
+                                                 ("role", "Rôle", "choix", list(droits.ROLES.items())),
+                                                 ("mdp", f"Mot de passe ({droits.LONGUEUR_MIN_MDP} caractères min.)", "secret"),
+                                                 ("mdp2", "Confirmer le mot de passe", "secret")], {"role": "magasinier"}, valider):
+            self.actualiser()
+
+    @action
+    def modifier(self):
+        uid = self.tableau.selection_id()
+        if not uid:
+            return
+        u = next(x for x in self.liste if x["id"] == uid)
+        if demander(self, f"Modifier {u['login']}", [("nom", "Nom", "texte"), ("role", "Rôle", "choix", list(droits.ROLES.items())),
+                                                     ("actif", "Compte actif", "case")], dict(u),
+                    valider=lambda v: self.base.modifier_utilisateur(uid, v["role"], v["actif"], v["nom"]) or True):
+            self.actualiser()
+
+    @action
+    def mdp(self):
+        uid = self.tableau.selection_id()
+        if not uid:
+            raise ValueError("Choisissez d'abord un utilisateur.")
+        if demander(self, "Nouveau mot de passe", [("mdp", "Nouveau mot de passe", "secret")],
+                    valider=lambda v: self.base.reinitialiser_mot_de_passe(uid, v["mdp"]) or True):
+            messagebox.showinfo("Mot de passe", "Mot de passe modifié. Communiquez-le à l'utilisateur.", parent=self)
+
+    @action
+    def secours(self):
+        if messagebox.askyesno("Code de secours", "Créer un nouveau code de secours ? L'ancien ne fonctionnera plus.", parent=self):
+            code = self.base.renouveler_code_secours()
+            message_copiable(self, "Code de secours", "Nouveau code de secours du directeur :", code,
+                             "Notez-le et rangez-le en lieu sûr : il permet de retrouver l'accès si le mot de passe du directeur est perdu.")
+
+    def droits(self):
+        lignes = [[lib] + ["✔" if d[r] else "" for r in droits.ROLES] for lib, d in droits.tableau_des_droits()]
+        sortir_rapport(self, {"titre": "DROITS PAR RÔLE", "colonnes": [("Droit", "t")] + [(n, "c") for n in droits.ROLES.values()],
+                              "lignes": lignes, "paysage": True}, "html")
+
+
+# ================================================================ journal
+class EcranJournal(Ecran):
+    titre = "Journal des actions"
+    sous_titre = "Qui a fait quoi, et quand. Le journal ne peut pas être modifié."
+
+    def __init__(self, parent, app):
+        super().__init__(parent, app)
+        f = self.barre()
+        ttk.Label(f, text="Rechercher").pack(side="left")
+        self.recherche = tk.StringVar()
+        e = ttk.Entry(f, textvariable=self.recherche, width=34)
+        e.pack(side="left", padx=6)
+        e.bind("<Return>", lambda ev: self.actualiser())
+        ttk.Button(f, text="Afficher", command=self.actualiser).pack(side="left")
+        ttk.Button(f, text="Exporter Excel", command=self.exporter).pack(side="right")
+        self.tableau = Tableau(self, [("h", "Date et heure", 150, "w"), ("u", "Utilisateur", 150, "w"), ("a", "Action", 230, "w"),
+                                      ("d", "Détail", 520, "w")], hauteur=22)
+        self.tableau.pack(fill="both", expand=True)
+        self.actualiser()
+
+    @action
+    def actualiser(self):
+        self.tableau.remplir([(j["id"], [datetime.datetime.fromisoformat(j["horodatage"]).strftime("%d/%m/%Y %H:%M:%S"), j["utilisateur"],
+                                         j["action"], j["detail"]], ()) for j in self.base.liste_journal(self.recherche.get())])
+
+    @action
+    def exporter(self):
+        exporter_excel(self, "Journal", {"nom": "Journal", "entetes": ["Date et heure", "Utilisateur", "Action", "Détail"],
+                                         "lignes": self.tableau.lignes_affichees(), "formats": {i: "texte" for i in range(4)}})
+
+
+# ================================================================ sauvegardes
+class EcranSauvegardes(Ecran):
+    titre = "Sauvegardes"
+    sous_titre = ("Une sauvegarde automatique est faite chaque jour à l'ouverture (30 jours conservés). Copiez aussi régulièrement "
+                  "vos données sur une clé USB : en cas de panne ou de vol du PC, c'est votre seule protection.")
+
+    def __init__(self, parent, app):
+        super().__init__(parent, app)
+        b = self.barre()
+        self.bouton(b, "Sauvegarder maintenant", self.maintenant, "sauvegarde.faire", "Accent.TButton")
+        self.bouton(b, "Sauvegarder sur clé USB…", self.vers, "sauvegarde.faire")
+        self.bouton(b, "Ouvrir le dossier", lambda: ouvrir_fichier(app.dossier_sauvegardes))
+        self.bouton(b, "Restaurer une sauvegarde…", self.restaurer, "sauvegarde.restaurer", "Danger.TButton", cote="right")
+        self.info = ttk.Label(self, style="Info.TLabel")
+        self.info.pack(anchor="w", pady=(0, 6))
+        self.tableau = Tableau(self, [("nom", "Fichier", 320, "w"), ("date", "Date", 160, "w"), ("taille", "Taille", 100, "e")], hauteur=16)
+        self.tableau.pack(fill="both", expand=True)
+        self.actualiser()
+
+    def actualiser(self):
+        d = self.app.dossier_sauvegardes
+        self.info.config(text=f"Dossier des sauvegardes : {d}\nDonnées actuelles : {self.base.chemin}")
+        lignes = []
+        try:
+            for i, nom in enumerate(sorted((f for f in os.listdir(d) if f.endswith(".db")), key=lambda f: os.path.getmtime(os.path.join(d, f)), reverse=True)):
+                p = os.path.join(d, nom)
+                lignes.append((i, [nom, datetime.datetime.fromtimestamp(os.path.getmtime(p)).strftime("%d/%m/%Y %H:%M"),
+                                   f"{os.path.getsize(p) / 1024:,.0f} Ko".replace(",", " ")], ()))
+        except OSError:
+            pass
+        self.tableau.remplir(lignes)
+
+    @action
+    def maintenant(self):
+        chemin = self.base.sauvegarder(self.app.dossier_sauvegardes)
+        self.actualiser()
+        messagebox.showinfo("Sauvegarde", f"Sauvegarde réussie :\n{chemin}", parent=self)
+
+    @action
+    def vers(self):
+        dossier = filedialog.askdirectory(parent=self, title="Choisir la clé USB (ou un dossier)")
+        if dossier:
+            chemin = self.base.sauvegarder(dossier)
+            messagebox.showinfo("Sauvegarde", f"Sauvegarde réussie :\n{chemin}\n\nRetirez la clé USB proprement avant de la débrancher.", parent=self)
+
+    @action
+    def restaurer(self):
+        chemin = filedialog.askopenfilename(parent=self, title="Choisir la sauvegarde à restaurer", initialdir=self.app.dossier_sauvegardes,
+                                            filetypes=[("Sauvegarde NEXORA Stock", "*.db"), ("Tous les fichiers", "*.*")])
+        if not chemin:
+            return
+        info = db.verifier_sauvegarde(chemin)
+        if not messagebox.askyesno("Restaurer", f"Sauvegarde de « {info['entreprise']} » : {info['articles']} article(s), {info['bons']} bon(s)"
+                                   f"{', dernier bon le ' + date_fr(info['dernier_bon']) if info['dernier_bon'] else ''}.\n\n"
+                                   "Les données actuelles seront REMPLACÉES par cette sauvegarde (une copie de sécurité des données "
+                                   "actuelles est faite avant). Continuer ?", parent=self, icon="warning"):
+            return
+        self.app.restaurer(chemin)
+
+
+# ================================================================ paramètres
+class EcranParametres(Ecran):
+    titre = "Paramètres"
+
+    def __init__(self, parent, app):
+        super().__init__(parent, app)
+        p = self.base.parametres()
+        g = ttk.LabelFrame(self, text=" Entreprise (en-tête des documents) ", padding=12)
+        g.pack(fill="x")
+        self.vars = {}
+        for i, (cle, lib) in enumerate(db.CHAMPS_ENTREPRISE):
+            ttk.Label(g, text=lib).grid(row=i, column=0, sticky="w", pady=3, padx=(0, 12))
+            v = tk.StringVar(value=p.get(cle, ""))
+            ttk.Entry(g, textvariable=v, width=70).grid(row=i, column=1, sticky="we", pady=3)
+            self.vars[cle] = v
+        o = ttk.LabelFrame(self, text=" Options ", padding=12)
+        o.pack(fill="x", pady=(10, 0))
+        ttk.Label(o, text="Devise").grid(row=0, column=0, sticky="w", padx=(0, 12))
+        self.vars["devise"] = tk.StringVar(value=p.get("devise", "FCFA"))
+        ttk.Entry(o, textvariable=self.vars["devise"], width=10).grid(row=0, column=1, sticky="w")
+        ttk.Label(o, text="Article « dormant » après (jours sans sortie)").grid(row=1, column=0, sticky="w", padx=(0, 12), pady=6)
+        self.vars["jours_dormant"] = tk.StringVar(value=p.get("jours_dormant", "90"))
+        ttk.Entry(o, textvariable=self.vars["jours_dormant"], width=10).grid(row=1, column=1, sticky="w")
+        self.negatif = tk.BooleanVar(value=p.get("stock_negatif") == "1")
+        ttk.Checkbutton(o, text="Autoriser une sortie même si le stock affiché est insuffisant (déconseillé : le stock peut devenir négatif)",
+                        variable=self.negatif).grid(row=2, column=0, columnspan=2, sticky="w")
+        b = ttk.Frame(self)
+        b.pack(fill="x", pady=12)
+        self.bouton(b, "Enregistrer", self.enregistrer, "parametres.ecrire", "Accent.TButton")
+        ttk.Button(b, text="Changer mon mot de passe", command=app.changer_mot_de_passe).pack(side="right")
+
+    @action
+    def enregistrer(self):
+        valeurs = {k: v.get() for k, v in self.vars.items()}
+        valeurs["stock_negatif"] = "1" if self.negatif.get() else "0"
+        self.base.enregistrer_parametres(valeurs)
+        self.app.bandeau.maj(self.base.identite_publique())
+        messagebox.showinfo("Paramètres", "Paramètres enregistrés.", parent=self)
+
+
+# ================================================================ licence
+class EcranLicence(Ecran):
+    titre = "Licence"
+
+    def __init__(self, parent, app):
+        super().__init__(parent, app)
+        e = self.base.etat_licence()
+        couleur = theme.ROUGE if e["mode"] == "expire" else theme.BLEU
+        ttk.Label(self, text=e["message"] or "Licence", font=(theme.POLICE, 13, "bold"), foreground=couleur).pack(anchor="w", pady=(0, 10))
+        g = ttk.LabelFrame(self, text=" Code de ce PC ", padding=12)
+        g.pack(fill="x")
+        ttk.Label(g, text="Communiquez ce code à NEXORA pour recevoir votre clé de licence (WhatsApp, SMS, e-mail).", wraplength=700).pack(anchor="w")
+        f = ttk.Frame(g)
+        f.pack(anchor="w", pady=8)
+        code = ttk.Entry(f, font=(theme.POLICE, 16, "bold"), width=22, justify="center")
+        code.insert(0, e["code"] or "—")
+        code.configure(state="readonly")
+        code.pack(side="left")
+
+        def copier():
+            self.clipboard_clear()
+            self.clipboard_append(e["code"])
+            bc.configure(text="Copié ✓")
+
+        bc = ttk.Button(f, text="Copier", command=copier)
+        bc.pack(side="left", padx=8)
+        if e["mode"] != "licence":
+            a = ttk.LabelFrame(self, text=" Activer la licence ", padding=12)
+            a.pack(fill="x", pady=(10, 0))
+            ttk.Label(a, text="Collez ici la clé de licence reçue de NEXORA :").pack(anchor="w")
+            self.cle = tk.Text(a, height=3, width=80, font=("Consolas", 11), relief="solid", bd=1)
+            self.cle.pack(fill="x", pady=6)
+            ttk.Button(a, text="Activer", style="Accent.TButton", command=self.activer).pack(anchor="w")
+        else:
+            ttk.Label(self, text=f"Licence perpétuelle au nom de : {e['client']}", style="Info.TLabel").pack(anchor="w", pady=10)
+        ttk.Label(self, text=f"NEXORA Gestion de stock — version {db.VERSION}", style="SousTitre.TLabel").pack(anchor="w", pady=(16, 0))
+
+    @action
+    def activer(self):
+        etat = self.base.activer_licence(self.cle.get("1.0", "end").strip())
+        messagebox.showinfo("Licence", f"Licence activée — merci !\n{etat['client']}", parent=self)
+        self.app.actualiser_statut()
+        self.app.aller("licence")

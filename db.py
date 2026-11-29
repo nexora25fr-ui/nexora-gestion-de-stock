@@ -11,6 +11,7 @@ Principes :
 import datetime
 import math
 import os
+import re
 import sqlite3
 import unicodedata
 
@@ -195,7 +196,7 @@ def nombre_import(x, defaut=0):
             t = t.replace(".", "").replace(",", ".")
         else:
             t = t.replace(",", "")
-    elif t.count(".") > 1:  # 1.500.000
+    elif re.fullmatch(r"-?[1-9]\d{0,2}(\.\d{3})+", t):  # 1.500 ou 1.500.000 : points des milliers (habitude locale)
         t = t.replace(".", "")
     try:
         return float(t)
