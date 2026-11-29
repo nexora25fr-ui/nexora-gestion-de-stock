@@ -2,6 +2,11 @@
 ; Fabriqué par Fabriquer_installateur.bat (ou automatiquement par GitHub). Fichier enregistré en UTF-8 avec BOM.
 #define Version "1.0.0"
 
+; Le programme doit etre fabrique AVANT l'installateur (Construire_exe.bat cree le dossier dist\NEXORA-Stock).
+#if !FileExists(AddBackslash(SourcePath) + "dist\NEXORA-Stock\NEXORA-Stock.exe")
+  #error Le programme n'est pas encore fabrique (dist\NEXORA-Stock\NEXORA-Stock.exe introuvable). Fermez Inno Setup et double-cliquez sur Fabriquer_installateur.bat : il fabrique le programme PUIS l'installateur.
+#endif
+
 [Setup]
 AppId={{5B0E2C7A-4F1D-4B8E-9C3A-7D2E1F6A9B40}
 AppName=NEXORA - Gestion de stock
