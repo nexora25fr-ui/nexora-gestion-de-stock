@@ -82,6 +82,11 @@ def octets_depuis_code(code):
     return bytes.fromhex(h)
 
 
+def code_machine_depuis_octets(octets_pc):
+    h = octets_pc.hex().upper()
+    return "-".join(h[i:i + 4] for i in range(0, 16, 4))
+
+
 # ---------------------------------------------------------------- clés de licence
 def fabriquer_cle(secret, octets_pc, client, jour=None):
     """(Outil éditeur) Retourne la clé de licence signée pour ce PC."""

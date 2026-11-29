@@ -1,0 +1,58 @@
+# NEXORA — Gestion de stock
+
+Logiciel de **gestion de stock hors ligne** pour les commerces à plusieurs magasins et dépôts. Il est configuré au départ pour les **matériaux de construction et la plomberie**, mais reste utilisable dans d'autres métiers. Les montants sont en FCFA par défaut.
+
+Il fait partie de la gamme NEXORA : même technologie, même habillage et même système de licence que **NEXORA Gestion commerciale** (dépôt `nexora-gestion`), mais les deux logiciels et leurs licences sont strictement séparés.
+
+**Version 1.0.0.** Windows 10/11, Python 3.12+, Tkinter, SQLite. Bibliothèque standard seulement : aucun module à installer pour faire tourner le logiciel.
+
+## Ce que fait le logiciel
+
+| Module | Contenu |
+| --- | --- |
+| Emplacements | Magasins et dépôts (5 + 5 pour le premier client), avec un stock par emplacement |
+| Articles | Références automatiques, familles et sous-familles, dimension, marque, unités entières ou décimales, conditionnement (carton de 50…), code-barres, stock minimum, prix |
+| Entrées | Achats fournisseurs, retours clients, stock initial. Le coût moyen pondéré est recalculé automatiquement |
+| Sorties | Vente, livraison sur chantier, casse, perte, usage interne, retour fournisseur. Refus si le stock est insuffisant |
+| Transferts | D'un emplacement à l'autre, avec un bon imprimable à signer au départ et à l'arrivée |
+| Annulation | Mouvements inverses, motif obligatoire, réservée au directeur. Rien n'est jamais effacé |
+| Inventaires | Fiche de comptage « à l'aveugle », saisie au clavier ou à la douchette, écarts valorisés, ajustement par écart (les ventes pendant le comptage sont respectées) |
+| Alertes | Articles à commander par fournisseur, quantité suggérée d'après les ventes réelles, ruptures, articles dormants |
+| Rapports | Stock valorisé, stock par emplacement, stock à une date, mouvements, sorties par article, achats par fournisseur, valeur par emplacement. Impression, PDF ou vrai fichier Excel (.xlsx) |
+| Import | Fichier Excel (.xlsx) ou CSV lus directement, colonnes reconnues par leur nom. Une simple liste peut aussi être collée |
+| Sécurité | 4 rôles (directeur, gestionnaire, magasinier sans les prix, consultation). Journal des actions, code de secours, code maître de l'éditeur |
+| Licence | Essai de 14 jours, puis lecture seule. Licence perpétuelle liée au PC, signée Ed25519, sans Internet |
+| Sauvegardes | Automatique chaque jour, sur clé USB, restauration contrôlée |
+
+## Fichiers
+
+| Fichier | Rôle |
+| --- | --- |
+| `app.py` | Programme principal : connexion, menu, barre d'état, vérification `--verifier` |
+| `ecrans.py` | Tous les écrans et fenêtres de saisie |
+| `ui.py` | Composants communs : tableaux triables, formulaires, recherche d'article avec douchette |
+| `db.py` | Base de données et règles métier : stock par emplacement, coût moyen, bons, inventaires, rapports |
+| `tableur.py` | Lecture et écriture Excel (.xlsx) et CSV sans module externe |
+| `documents.py` | Bons et rapports imprimables (HTML, puis impression ou PDF depuis le navigateur) |
+| `licence.py`, `ed25519.py` | Essai et licence (repris de la Gestion commerciale, séparés par le préfixe `NS1`) |
+| `droits.py`, `theme.py` | Rôles et droits ; habillage NEXORA |
+| `emetteur_licences_stock.py`, `Licences_Stock.bat` | **Outil de l'éditeur**, à garder sur la clé USB |
+| `Construire_exe.bat`, `Fabriquer_installateur.bat`, `installateur.iss` | Fabrication du programme et de l'installateur |
+| `.github/workflows/installateur-windows.yml` | Fabrication automatique de l'installateur sur GitHub (onglet Actions) |
+| `manuel_utilisation.html` | Manuel du client (installé avec le logiciel) |
+| `MANUEL_PROCEDURE.md` | **Confidentiel NEXORA** : fabrication, installation, licences, récupération d'accès |
+
+## Lancer et tester
+
+```bash
+python app.py              # lancer le logiciel (données dans ~/NEXORA Stock)
+python -m unittest         # tous les tests (base, Excel, licence)
+python app.py --verifier   # vérification sans fenêtre d'une installation
+```
+
+## À ne jamais mettre dans ce dépôt
+
+Ces fichiers sont écartés par le `.gitignore` :
+- `cle_privee_EDITEUR.txt` ;
+- `licences_emises*.csv` et `resets_emis*.csv` ;
+- les bases `*.db` des clients.

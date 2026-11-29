@@ -1,0 +1,200 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<title>NEXORA Stock — Manuel d'utilisation</title>
+<style>
+@page { size: A4; margin: 14mm 12mm; }
+body { font-family: "Segoe UI", Arial, sans-serif; color: #14302a; font-size: 13px; line-height: 1.55; margin: 0; background: #eef5f1; }
+.page { max-width: 860px; margin: 0 auto; background: #fff; padding: 28px 40px 40px; }
+header { background: linear-gradient(135deg, #04251e, #0b6b52); color: #fff; padding: 26px 40px; margin: -28px -40px 24px; border-bottom: 4px solid #d9a73a; }
+header h1 { margin: 0; font-size: 28px; letter-spacing: 1px; }
+header p { margin: 4px 0 0; color: #f3d98b; font-weight: 700; letter-spacing: 3px; font-size: 12px; }
+h2 { color: #0b6b52; border-bottom: 2px solid #dcece5; padding-bottom: 4px; margin-top: 30px; page-break-after: avoid; }
+h3 { color: #04251e; margin-bottom: 4px; page-break-after: avoid; }
+.encadre { background: #eef5f1; border-left: 4px solid #0b6b52; padding: 10px 14px; margin: 12px 0; }
+.attention { background: #fdf3e1; border-left: 4px solid #d9a73a; padding: 10px 14px; margin: 12px 0; }
+table { border-collapse: collapse; width: 100%; margin: 8px 0; }
+th { background: #0b6b52; color: #fff; text-align: left; padding: 6px 8px; }
+td { border-bottom: 1px solid #dcece5; padding: 6px 8px; vertical-align: top; }
+kbd { background: #f3f3f3; border: 1px solid #bbb; border-radius: 3px; padding: 0 5px; font-size: 12px; }
+ol li, ul li { margin-bottom: 4px; }
+.sommaire { columns: 2; background: #f6faf8; padding: 12px 18px 12px 34px; border-radius: 4px; }
+@media print { body { background: #fff; } .page { padding: 0; } header { margin: 0 0 20px; } }
+</style>
+</head>
+<body>
+<div class="page">
+<header><h1>NEXORA</h1><p>GESTION DE STOCK — MANUEL D'UTILISATION</p></header>
+
+<p>NEXORA Stock suit votre marchandise <b>magasin par magasin et dépôt par dépôt</b> : ce qui entre, ce qui sort, ce qui
+est déplacé, ce qui manque. Il fonctionne <b>sans Internet</b>, sur votre PC. Chaque opération est enregistrée avec le nom de
+la personne qui l'a faite.</p>
+
+<ol class="sommaire">
+<li><a href="#demarrer">Premier démarrage</a></li>
+<li><a href="#articles">Les articles</a></li>
+<li><a href="#entrees">Enregistrer une entrée</a></li>
+<li><a href="#sorties">Enregistrer une sortie</a></li>
+<li><a href="#transferts">Transférer entre magasins et dépôts</a></li>
+<li><a href="#annuler">Corriger une erreur</a></li>
+<li><a href="#inventaire">Faire un inventaire</a></li>
+<li><a href="#alertes">Alertes et commandes</a></li>
+<li><a href="#rapports">Rapports, impression, PDF, Excel</a></li>
+<li><a href="#utilisateurs">Utilisateurs et droits</a></li>
+<li><a href="#sauvegardes">Sauvegardes</a></li>
+<li><a href="#licence">Licence</a></li>
+<li><a href="#questions">Questions fréquentes</a></li>
+</ol>
+
+<h2 id="demarrer">1. Premier démarrage</h2>
+<ol>
+<li>Double-cliquez sur l'icône <b>NEXORA Stock</b> du Bureau.</li>
+<li>Créez le compte du <b>directeur</b> : votre nom, un identifiant (ex. <i>koffi</i>) et un mot de passe d'au moins 6 caractères.</li>
+<li>Le logiciel affiche un <b>code de secours</b> (ex. <i>WA8G-XWAM-8BNK</i>). <b>Notez-le sur papier et rangez-le en lieu sûr</b> :
+il permet de retrouver l'accès si vous oubliez votre mot de passe. Il ne sera plus jamais affiché.</li>
+<li>Indiquez le nom de l'entreprise, le <b>nombre de magasins</b> et le <b>nombre de dépôts</b>. Ils sont créés automatiquement
+(Magasin 1… Dépôt 1…) ; vous pourrez les renommer (menu <i>Magasins et dépôts</i>).</li>
+<li>Gardez la case « familles Matériaux de construction et plomberie » cochée : les familles (Tuyauterie PVC, PPR, Robinetterie,
+Sanitaire, Ciment, Fer…) sont prêtes à l'emploi.</li>
+</ol>
+<div class="encadre">Complétez ensuite <i>Paramètres</i> (adresse, téléphone, IFU, RCCM) : ces informations apparaissent en haut de
+tous les bons et rapports imprimés.</div>
+
+<h2 id="articles">2. Les articles</h2>
+<p>Menu <b>Articles et stock</b>. Chaque article a une <b>référence</b> (laissez vide : elle est créée automatiquement), une
+<b>désignation</b>, une <b>dimension</b> (Ø 32, 1/2", HA 10…), une <b>famille</b>, une <b>unité</b> et un <b>stock minimum</b>
+(sous ce niveau, l'article passe en alerte).</p>
+<table>
+<tr><th>Unité</th><th>Quantités</th><th>Exemples</th></tr>
+<tr><td>Pièce, barre, rouleau, sac, carton…</td><td>Nombres entiers seulement</td><td>Tubes à la barre, rouleaux PEHD, ciment, robinets</td></tr>
+<tr><td>Tonne, m³, kg, mètre, litre</td><td>Décimales acceptées (2,5)</td><td>Sable, gravier, fer au poids</td></tr>
+</table>
+<p><b>Colis</b> : si un article arrive en cartons (ex. coudes par carton de 50), indiquez « carton » et « 50 ». À la saisie
+d'un bon, vous pourrez compter en cartons : le logiciel convertit tout seul en pièces.</p>
+<h3>Importer votre liste depuis Excel</h3>
+<ol>
+<li>Bouton <b>Excel ▾ → Télécharger le modèle Excel</b> : un fichier avec les bonnes colonnes et des exemples.</li>
+<li>Remplissez-le (ou utilisez votre propre fichier : les colonnes « Désignation », « Qté », « Prix d'achat », « Unité »…
+sont reconnues, même avec un titre au-dessus).</li>
+<li><b>Excel ▾ → Importer un fichier Excel</b>, choisissez le magasin ou dépôt qui reçoit le stock initial. Des colonnes portant le
+nom d'un magasin ou d'un dépôt (ex. « Magasin 1 », « D2 ») remplissent directement le stock de chaque emplacement.</li>
+</ol>
+<p>Vous avez seulement une liste sur papier ? <b>Excel ▾ → Coller une liste d'articles</b> : tapez un article par ligne, avec la
+quantité après un point-virgule (<i>Ciment CPJ 45 ; 200</i>).</p>
+<p>La <b>recherche</b> ignore les majuscules et les accents : « pvc 32 » trouve « Tube PVC pression Ø 32 ». Un lecteur de
+codes-barres (douchette) fonctionne directement dans toutes les recherches. Double-cliquez sur un article pour voir son
+stock dans chaque emplacement et tout son historique.</p>
+
+<h2 id="entrees">3. Enregistrer une entrée</h2>
+<p>Menu <b>Entrées → Nouvelle entrée</b> (ou touche <kbd>F2</kbd>).</p>
+<ol>
+<li>Choisissez le <b>motif</b> : <i>Achat / réception fournisseur</i>, <i>Retour client</i>, <i>Stock initial</i>, <i>Autre entrée</i>.</li>
+<li>Choisissez le <b>magasin ou dépôt</b> qui reçoit, le <b>fournisseur</b> (obligatoire pour un achat) et le numéro du bon de
+livraison ou de la facture.</li>
+<li>Pour chaque article : tapez quelques lettres (ou scannez), <kbd>↓</kbd> puis <kbd>Entrée</kbd>, saisissez la quantité
+(et le prix d'achat), <kbd>Entrée</kbd>. La ligne s'ajoute au bon.</li>
+<li><b>Enregistrer le bon</b>, ou <b>Enregistrer et imprimer</b> pour le bon d'entrée signé (livreur / réceptionnaire).</li>
+</ol>
+<div class="encadre">Le <b>coût moyen pondéré</b> de l'article est recalculé à chaque achat : la valeur de votre stock est
+toujours juste, même quand les prix des fournisseurs changent.</div>
+
+<h2 id="sorties">4. Enregistrer une sortie</h2>
+<p>Menu <b>Sorties → Nouvelle sortie</b> (ou <kbd>F3</kbd>). Motifs : <i>Vente au comptoir</i>, <i>Livraison client / chantier</i>,
+<i>Casse</i>, <i>Perte / manquant</i>, <i>Usage interne</i>, <i>Retour au fournisseur</i>, <i>Autre sortie</i>.
+Indiquez le client ou le chantier : il apparaît sur le bon de sortie imprimé.</p>
+<p>Le logiciel <b>refuse une sortie plus grande que le stock</b> de l'emplacement choisi : la colonne <i>Disponible</i> vous montre
+ce qu'il y a. Si la marchandise est dans un autre emplacement, faites d'abord un transfert.</p>
+
+<h2 id="transferts">5. Transférer entre magasins et dépôts</h2>
+<p>Menu <b>Transferts → Nouveau transfert</b> (ou <kbd>F4</kbd>). Choisissez le <b>départ</b> et l'<b>arrivée</b>, ajoutez les
+articles. Le stock total ne change pas : la marchandise passe d'un emplacement à l'autre. Imprimez le bon de transfert : il
+accompagne la marchandise et se signe au départ et à l'arrivée.</p>
+
+<h2 id="annuler">6. Corriger une erreur</h2>
+<p>Rien ne s'efface dans NEXORA Stock : c'est ce qui protège votre marchandise contre les vols et les « erreurs » arrangeantes.
+Un bon saisi par erreur est <b>annulé</b> par le directeur (bouton <i>Annuler le bon…</i>, motif obligatoire). Le stock
+revient comme avant ; le bon reste visible, marqué ANNULÉ, avec le nom de la personne et le motif. Ensuite, ressaisissez
+le bon correct.</p>
+
+<h2 id="inventaire">7. Faire un inventaire</h2>
+<ol>
+<li>Menu <b>Inventaires → Nouvel inventaire</b> : choisissez l'emplacement (et une famille si vous comptez par rayon).</li>
+<li><b>Fiche de comptage</b> : imprimez-la. Les quantités du logiciel n'y figurent pas : on compte ce qu'on voit.</li>
+<li>Comptez, puis <b>Saisir le comptage</b> : choisissez ou scannez l'article, tapez la quantité, <kbd>Entrée</kbd> (on passe
+à l'article suivant).</li>
+<li>Le directeur ou le gestionnaire regarde les <b>écarts</b> (manquants en rouge, surplus en vert, avec leur valeur),
+puis <b>Valide l'inventaire</b> : le stock est ajusté par un bon d'ajustement.</li>
+</ol>
+<div class="encadre">Vous pouvez continuer à vendre pendant le comptage : à la validation, seul l'<b>écart</b> constaté est
+appliqué, les ventes faites entre-temps restent comptées.</div>
+
+<h2 id="alertes">8. Alertes et commandes</h2>
+<p>Menu <b>Alertes et commandes</b> :</p>
+<ul>
+<li><b>À commander</b> : les articles sous le minimum, ou en rupture alors qu'ils se vendent, <b>regroupés par fournisseur</b>,
+avec une quantité suggérée (un mois de ventes, arrondie au carton). Imprimez la liste et envoyez-la à vos fournisseurs.</li>
+<li><b>En alerte / rupture</b> : ce qui manque ou va manquer.</li>
+<li><b>Dormants</b> : ce qui ne sort plus depuis longtemps (argent immobilisé) — pensez promotions ou retours fournisseurs.</li>
+</ul>
+
+<h2 id="rapports">9. Rapports, impression, PDF, Excel</h2>
+<table>
+<tr><th>Rapport</th><th>À quoi il sert</th></tr>
+<tr><td>État du stock valorisé</td><td>Quantité et valeur de chaque article, par emplacement ou pour tout le stock</td></tr>
+<tr><td>Stock par magasin et dépôt</td><td>Une colonne par emplacement : pour répartir la marchandise</td></tr>
+<tr><td>Stock à une date</td><td>Le stock tel qu'il était à la fin d'une journée passée (clôture du mois, banque)</td></tr>
+<tr><td>Mouvements de la période</td><td>Tout ce qui est entré, sorti, transféré, avec qui l'a saisi</td></tr>
+<tr><td>Sorties par article</td><td>Ce qui se vend le plus (quantités et valeurs)</td></tr>
+<tr><td>Achats par fournisseur</td><td>Combien vous achetez chez chacun</td></tr>
+<tr><td>Valeur par emplacement</td><td>La valeur de chaque magasin et dépôt</td></tr>
+</table>
+<p><b>Afficher / imprimer</b> ouvre le document dans le navigateur : bouton <i>Imprimer</i>, ou choisissez l'imprimante
+<b>« Microsoft Print to PDF »</b> pour obtenir un PDF à envoyer par WhatsApp ou e-mail. <b>Exporter vers Excel</b> crée un vrai
+fichier Excel (.xlsx).</p>
+
+<h2 id="utilisateurs">10. Utilisateurs et droits</h2>
+<p>Donnez à chaque employé <b>son propre compte</b> (menu <i>Utilisateurs</i>) : son nom s'inscrit sur chaque bon et dans le journal.</p>
+<table>
+<tr><th>Rôle</th><th>Ce qu'il peut faire</th></tr>
+<tr><td>Directeur</td><td>Tout, y compris annuler un bon, gérer les utilisateurs, les emplacements, restaurer une sauvegarde</td></tr>
+<tr><td>Gestionnaire de stock</td><td>Articles, prix, entrées, sorties, transferts, inventaires (validation comprise), rapports, imports</td></tr>
+<tr><td>Magasinier</td><td>Entrées, sorties, transferts et comptage d'inventaire — <b>sans voir les prix ni la valeur du stock</b></td></tr>
+<tr><td>Consultation</td><td>Lecture seule : tableau de bord, stock, rapports (associé, comptable)</td></tr>
+</table>
+<p>Avant de quitter le PC, cliquez sur <b>Se déconnecter</b> (en bas à droite) : personne ne pourra travailler sous votre nom.</p>
+
+<h2 id="sauvegardes">11. Sauvegardes</h2>
+<p>Une <b>sauvegarde automatique</b> est faite chaque jour à l'ouverture (les 30 dernières sont gardées). Mais si le PC tombe en
+panne ou est volé, elles disparaissent avec lui. <b>Chaque semaine</b>, menu <i>Sauvegardes → Sauvegarder sur clé USB</i>, et
+rangez la clé ailleurs qu'au magasin.</p>
+<div class="attention"><b>Restaurer</b> une sauvegarde remplace toutes les données actuelles par celles de la sauvegarde. Le
+logiciel fait d'abord une copie de sécurité des données actuelles, mais n'utilisez cette fonction qu'en cas de besoin réel
+(nouveau PC, panne).</div>
+
+<h2 id="licence">12. Licence</h2>
+<p>Le logiciel est complet pendant <b>14 jours d'essai</b>. Ensuite, vos données restent consultables (rapports, impression,
+export, sauvegarde) mais la saisie est bloquée jusqu'à l'activation. Pour activer : menu <b>Licence</b> → envoyez le
+<b>code de ce PC</b> à NEXORA → collez la clé reçue → <b>Activer</b>. La licence est <b>perpétuelle</b> et fonctionne
+<b>sans Internet</b>. Elle est liée à ce PC : en cas de changement de PC, contactez NEXORA.</p>
+
+<h2 id="questions">13. Questions fréquentes</h2>
+<h3>J'ai oublié mon mot de passe.</h3>
+<p>Un employé : le directeur lui en donne un nouveau (<i>Utilisateurs → Réinitialiser le mot de passe</i>). Le directeur : écran
+de connexion → <i>Mot de passe oublié ?</i> → saisissez le <b>code de secours</b>. Code de secours perdu aussi : répondez
+<i>Non</i> et contactez NEXORA avec le code du PC ; vos données ne sont jamais touchées.</p>
+<h3>Un article a un stock faux.</h3>
+<p>Regardez sa fiche (double-clic) : l'historique montre chaque mouvement, sa date et son auteur. Corrigez par l'annulation du
+bon erroné, ou par un inventaire de cet emplacement.</p>
+<h3>Le logiciel refuse une sortie.</h3>
+<p>Le stock de cet emplacement est insuffisant. Vérifiez l'emplacement choisi, faites un transfert, ou enregistrez d'abord
+l'entrée manquante.</p>
+<h3>Un message « Erreur inattendue » s'affiche.</h3>
+<p>Vos données ne sont pas perdues. Envoyez à NEXORA le fichier <i>erreurs.log</i> du dossier « NEXORA Stock » (dans votre dossier
+utilisateur).</p>
+
+<p style="margin-top:30px;color:#56756a;font-size:11px">NEXORA — Gestion de stock, version 1.0.0. Vos données sont dans le dossier
+« NEXORA Stock » de votre dossier utilisateur Windows (fichier stock.db).</p>
+</div>
+</body>
+</html>

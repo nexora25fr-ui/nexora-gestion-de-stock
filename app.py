@@ -61,6 +61,11 @@ FABRIQUES = {
 }
 
 
+def chemin_ressource(nom):
+    """Fichier livré avec le programme (dans le .exe fabriqué par PyInstaller, ou à côté de app.py)."""
+    return os.path.join(getattr(sys, "_MEIPASS", os.path.dirname(os.path.abspath(__file__))), nom)
+
+
 def dossier_donnees():
     d = os.environ.get("NEXORA_STOCK_DOSSIER") or os.path.join(os.path.expanduser("~"), "NEXORA Stock")
     os.makedirs(d, exist_ok=True)
@@ -84,6 +89,10 @@ class Application(tk.Tk):
         super().__init__()
         self.withdraw()
         self.title("NEXORA - Gestion de stock")
+        try:
+            self.iconbitmap(default=chemin_ressource("nexora_stock.ico"))
+        except tk.TclError:
+            pass  # hors Windows
         theme.appliquer(self)
         self.dossier = dossier or dossier_donnees()
         self.chemin = os.path.join(self.dossier, "stock.db")
@@ -431,7 +440,39 @@ def demander_config(app, valider):
     ], {"magasins": "1", "depots": "1", "pack": True, "activite": "Matériaux de construction et plomberie"}, valider, bouton="Commencer")
 
 
+def verifier_installation():
+    """« NEXORA-Stock.exe --verifier » : contrôle sans fenêtre que le programme fabriqué est complet et fonctionne
+    (base, bons, rapports, Excel, licence). Code de sortie 0 = tout va bien. Utilisé après chaque fabrication."""
+    import tempfile
+    dossier = tempfile.mkdtemp(prefix="nexora_verif_")
+    try:
+        lic = licence.Licence(stockages=[], identifiant_machine="verification")
+        b = db.Base(os.path.join(dossier, "verif.db"), licence=None)
+        b.configuration_initiale("Vérification", 5, 5)
+        a = b.ajouter_article("Tube PVC", b.trouver_unite("barre")["id"], prix_achat=2500)
+        d = b.liste_depots()
+        b.creer_bon("entree", "stock_initial", d[0]["id"], [{"article_id": a, "quantite": 10}])
+        b.creer_bon("transfert", "transfert", d[0]["id"], [{"article_id": a, "quantite": 4}], depot_dest_id=d[5]["id"])
+        assert b.article(a)["total"] == 10
+        documents.html_bon(b.bon(1), b.parametres())
+        tableur.ecrire_xlsx(os.path.join(dossier, "t.xlsx"), {"nom": "T", "entetes": ["a"], "lignes": [[1]]})
+        assert tableur.lire_xlsx(os.path.join(dossier, "t.xlsx"))[1] == ["1"]
+        assert ed25519.verifier(ed25519.cle_publique(b"\x01" * 32), b"x", ed25519.signer(b"\x01" * 32, b"x"))
+        assert len(lic.code) == 19
+        b.fermer()
+        with open(os.path.join(dossier_donnees(), "verification.txt"), "w", encoding="utf-8") as f:
+            f.write(f"NEXORA Stock {VERSION} : installation vérifiée le {datetime.datetime.now():%d/%m/%Y %H:%M}\n")
+        return 0
+    except Exception:
+        traceback.print_exc()
+        return 1
+    finally:
+        shutil.rmtree(dossier, ignore_errors=True)
+
+
 def main():
+    if "--verifier" in sys.argv:
+        sys.exit(verifier_installation())
     if sys.platform == "win32":
         try:  # écran net sur les PC à grande résolution
             import ctypes

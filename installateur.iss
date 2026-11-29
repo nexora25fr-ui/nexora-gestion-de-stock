@@ -1,0 +1,42 @@
+﻿; NEXORA - Gestion de stock : installateur Windows (Inno Setup 6, gratuit : jrsoftware.org).
+; Fabriqué par Fabriquer_installateur.bat (ou automatiquement par GitHub). Fichier enregistré en UTF-8 avec BOM.
+#define Version "1.0.0"
+
+[Setup]
+AppId={{5B0E2C7A-4F1D-4B8E-9C3A-7D2E1F6A9B40}
+AppName=NEXORA - Gestion de stock
+AppVersion={#Version}
+AppVerName=NEXORA - Gestion de stock {#Version}
+AppPublisher=NEXORA
+DefaultDirName={autopf}\NEXORA Stock
+DefaultGroupName=NEXORA Stock
+DisableProgramGroupPage=yes
+OutputDir=installateur
+OutputBaseFilename=Installer_NEXORA_Stock_{#Version}
+SetupIconFile=nexora_stock.ico
+UninstallDisplayIcon={app}\NEXORA-Stock.exe
+UninstallDisplayName=NEXORA - Gestion de stock
+Compression=lzma2
+SolidCompression=yes
+PrivilegesRequired=lowest
+WizardStyle=modern
+CloseApplications=yes
+RestartApplications=no
+
+[Languages]
+Name: "french"; MessagesFile: "compiler:Languages\French.isl"
+
+[Tasks]
+Name: "bureau"; Description: "Créer une icône sur le Bureau"; GroupDescription: "Raccourcis :"
+
+[Files]
+Source: "dist\NEXORA-Stock\*"; DestDir: "{app}"; Flags: recursesubdirs ignoreversion
+Source: "manuel_utilisation.html"; DestDir: "{app}"; Flags: ignoreversion
+
+[Icons]
+Name: "{autoprograms}\NEXORA Stock"; Filename: "{app}\NEXORA-Stock.exe"
+Name: "{autoprograms}\Manuel d'utilisation NEXORA Stock"; Filename: "{app}\manuel_utilisation.html"
+Name: "{autodesktop}\NEXORA Stock"; Filename: "{app}\NEXORA-Stock.exe"; Tasks: bureau
+
+[Run]
+Filename: "{app}\NEXORA-Stock.exe"; Description: "Lancer NEXORA Stock"; Flags: postinstall nowait skipifsilent
