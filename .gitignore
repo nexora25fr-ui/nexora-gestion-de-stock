@@ -16,3 +16,4 @@ build/
 dist/
 installateur/
 *.spec
+chemin_iscc.txt
