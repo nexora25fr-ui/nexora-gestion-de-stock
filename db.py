@@ -953,8 +953,19 @@ class Base:
         return a
 
     def ajouter_article(self, designation, unite_id, reference="", famille_id=None, marque="", dimension="", colis_nom="",
-                        colis_qte=0, code_barres="", seuil=0, prix_achat=0, prix_vente=0, fournisseur_id=None, note=""):
+                        colis_qte=0, code_barres="", seuil=0, prix_achat=0, prix_vente=0, fournisseur_id=None, note="",
+                        stock_initial=0, depot_initial=None):
+        """Crée la fiche. stock_initial (facultatif) : la quantité déjà en stock, rangée dans depot_initial ; elle est
+        enregistrée par un bon d'entrée « Stock initial » DANS la même opération (article et stock créés ensemble ou pas du tout)."""
         self._exiger("articles.ecrire")
+        stock_initial = round(nombre_import(stock_initial, 0), 3)
+        if stock_initial < 0:
+            raise ValueError("Le stock de départ ne peut pas être négatif.")
+        if stock_initial > 0:
+            self._exiger("entrees.saisir")
+            if not depot_initial:
+                raise ValueError("Choisissez le magasin ou dépôt où se trouve le stock de départ.")
+            self._depot_actif(depot_initial, "L'emplacement du stock de départ")
         if (nombre_import(prix_achat) or nombre_import(prix_vente)) and not self.a_droit("prix.ecrire"):
             raise DroitRefuse("Votre rôle ne permet pas de fixer les prix : laissez-les vides.")
         champs = dict(designation=designation, unite_id=unite_id, reference=reference, famille_id=famille_id, marque=marque,
@@ -970,7 +981,13 @@ class Base:
                     "code_barres", "seuil", "prix_achat", "cump", "prix_vente", "fournisseur_id", "note"]
             aid = self.cx.execute(f"INSERT INTO articles({','.join(cols)}) VALUES ({','.join('?' * len(cols))})",
                                   [a.get(c) for c in cols]).lastrowid
-            self._journal("Article créé", f"{a['reference']} — {a['designation']}")
+            detail = f"{a['reference']} — {a['designation']}"
+            if stock_initial > 0:
+                bon = self._creer_bon_tx("entree", "stock_initial", depot_initial,
+                                         [{"article_id": aid, "quantite": stock_initial, "prix_unitaire": a.get("prix_achat", 0)}],
+                                         aujourdhui(), note="Stock de départ saisi à la création de l'article")
+                detail += f" — stock de départ {fmt_qte(stock_initial)} ({self._un('SELECT numero FROM bons WHERE id=?', (bon,))['numero']})"
+            self._journal("Article créé", detail)
         return aid
 
     def modifier_article(self, article_id, **champs):

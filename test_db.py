@@ -80,6 +80,21 @@ class TestArticles(unittest.TestCase):
             b.ajouter_article("Robinet 2", unite(b, "pce"), code_barres="123")
         self.assertEqual(b.trouver_article("123")["reference"], "ROB1")
 
+    def test_stock_de_depart_a_la_creation(self):
+        b = self.b
+        d = b.liste_depots()[0]["id"]
+        aid = b.ajouter_article("PVC de 100", unite(b, "barre"), dimension="4 m", prix_achat=6500, seuil=200,
+                                colis_nom="", colis_qte="", stock_initial="2 000", depot_initial=d)
+        a = b.article(aid)
+        self.assertEqual((a["total"], a["colis_qte"], a["cump"]), (2000, 0, 6500))
+        bon = b.liste_bons("entree")[0]
+        self.assertEqual((bon["motif"], bon["valeur"]), ("stock_initial", 2000 * 6500))
+        with self.assertRaises(ValueError):  # quantité à virgule pour des barres : rien n'est créé
+            b.ajouter_article("Tube galva", unite(b, "barre"), stock_initial="2,5", depot_initial=d)
+        self.assertEqual(b.liste_articles("galva"), [])
+        with self.assertRaises(ValueError):  # emplacement obligatoire
+            b.ajouter_article("Tube galva", unite(b, "barre"), stock_initial=10)
+
     def test_unite_figee_apres_mouvement_et_suppression(self):
         b = self.b
         aid = b.ajouter_article("Ciment CPJ 35", unite(b, "sac"), prix_achat=4800)

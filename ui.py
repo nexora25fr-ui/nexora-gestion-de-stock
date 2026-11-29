@@ -202,48 +202,64 @@ class Formulaire(tk.Toplevel):
             ttk.Label(cadre, text=intro, wraplength=px(460), justify="left", foreground="#35594b").grid(row=0, column=0, columnspan=2, sticky="w", pady=(0, 10))
             ligne = 1
         premier = None
+        # Les champs peuvent être répartis en colonnes : un élément (clé, "", "colonne") commence une nouvelle colonne.
+        multi = any(c[2] == "colonne" for c in champs)
+        corps = ttk.Frame(cadre)
+        corps.grid(row=ligne, column=0, columnspan=2, sticky="nsew")
+        ligne_corps, n_col, ligne = ligne, 0, 0
+        zone = ttk.Frame(corps)
+        zone.grid(row=0, column=0, sticky="nw")
+        zone.columnconfigure(1, weight=1)
         for cle, libelle, genre, *options in champs:
             options = options[0] if options else None
+            if genre == "colonne":
+                n_col += 1
+                zone = ttk.Frame(corps)
+                zone.grid(row=0, column=n_col, sticky="nw", padx=(px(28), 0))
+                zone.columnconfigure(1, weight=1)
+                ligne = 0
+                continue
             if genre == "info":
-                ttk.Label(cadre, text=libelle, wraplength=px(460), justify="left", style="Info.TLabel").grid(row=ligne, column=0, columnspan=2, sticky="w", pady=(6, 2))
+                ttk.Label(zone, text=libelle, wraplength=px(400 if multi else 520), justify="left", style="Info.TLabel").grid(
+                    row=ligne, column=0, columnspan=2, sticky="w", pady=(8 if ligne else 0, 2))
                 ligne += 1
                 continue
             if genre != "case":
-                ttk.Label(cadre, text=libelle).grid(row=ligne, column=0, sticky="nw", padx=(0, 12), pady=4)
+                ttk.Label(zone, text=libelle).grid(row=ligne, column=0, sticky="nw", padx=(0, 12), pady=3)
             v = valeurs.get(cle)
             if genre == "case":
                 var = tk.BooleanVar(value=bool(v))
-                w = ttk.Checkbutton(cadre, text=libelle, variable=var)
-                w.grid(row=ligne, column=0, columnspan=2, sticky="w", pady=4)
+                w = ttk.Checkbutton(zone, text=libelle, variable=var)
+                w.grid(row=ligne, column=0, columnspan=2, sticky="w", pady=3)
             elif genre == "choix":
                 var = tk.StringVar()
                 paires = list(options or [])
                 self.choix[cle] = paires
-                w = ttk.Combobox(cadre, textvariable=var, values=[l for _v, l in paires], state="readonly", width=largeur - 2)
+                w = ttk.Combobox(zone, textvariable=var, values=[l for _v, l in paires], state="readonly", width=largeur - 2)
                 for val, lib in paires:
                     if val == v or (v is None and val in (None, "", 0)):
                         var.set(lib)
                         break
-                w.grid(row=ligne, column=1, sticky="ew", pady=4)
+                w.grid(row=ligne, column=1, sticky="ew", pady=3)
             elif genre == "zone":
                 var = None
-                w = tk.Text(cadre, width=largeur, height=4, font=(POLICE, 10), relief="solid", bd=1, wrap="word")
+                w = tk.Text(zone, width=largeur, height=4, font=(POLICE, 10), relief="solid", bd=1, wrap="word")
                 w.insert("1.0", "" if v is None else str(v))
-                w.grid(row=ligne, column=1, sticky="ew", pady=4)
+                w.grid(row=ligne, column=1, sticky="ew", pady=3)
             else:
                 var = tk.StringVar(value="" if v is None else (date_fr(v) if genre == "date" and v else str(v)))
-                w = ttk.Entry(cadre, textvariable=var, width=largeur, show="•" if genre == "secret" else "")
-                w.grid(row=ligne, column=1, sticky="ew", pady=4)
+                w = ttk.Entry(zone, textvariable=var, width=largeur, show="•" if genre == "secret" else "")
+                w.grid(row=ligne, column=1, sticky="ew", pady=3)
                 w.bind("<Return>", lambda e: self.soumettre())
             if premier is None and genre not in ("case",):
                 premier = w
             self.widgets[cle] = (genre, w)
             self.vars[cle] = var
             ligne += 1
-        self.erreur = ttk.Label(cadre, text="", foreground=theme.ROUGE, wraplength=px(460), justify="left")
-        self.erreur.grid(row=ligne, column=0, columnspan=2, sticky="w", pady=(6, 0))
+        self.erreur = ttk.Label(cadre, text="", foreground=theme.ROUGE, wraplength=px(700 if multi else 460), justify="left")
+        self.erreur.grid(row=ligne_corps + 1, column=0, columnspan=2, sticky="w", pady=(6, 0))
         boutons = ttk.Frame(cadre)
-        boutons.grid(row=ligne + 1, column=0, columnspan=2, sticky="e", pady=(10, 0))
+        boutons.grid(row=ligne_corps + 2, column=0, columnspan=2, sticky="e", pady=(10, 0))
         ttk.Button(boutons, text="Annuler", command=self.destroy).pack(side="right", padx=(8, 0))
         ttk.Button(boutons, text=bouton, style="Accent.TButton", command=self.soumettre).pack(side="right")
         self.bind("<Escape>", lambda e: self.destroy())

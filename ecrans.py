@@ -287,26 +287,41 @@ class EcranArticles(Ecran):
         self.pied.config(text=texte)
 
     def _champs(self, a=None):
+        """Champs de la fiche article. Création : stock de départ possible. Modification : le stock se change par les bons."""
         champs = [("reference", "Référence (vide = automatique)", "texte"), ("designation", "Désignation *", "texte"),
                   ("famille_id", "Famille", "choix", choix_familles(self.base)),
                   ("dimension", "Dimension / diamètre", "texte"), ("marque", "Marque", "texte"),
-                  ("unite_id", "Unité *", "choix", [(u["id"], f"{u['nom']} ({u['code']})") for u in self.base.liste_unites()]),
-                  ("colis_nom", "Colis (carton, palette…)", "texte"), ("colis_qte", "Quantité par colis", "nombre"),
-                  ("code_barres", "Code-barres", "texte"), ("seuil", "Stock minimum (alerte)", "nombre")]
+                  ("unite_id", "Unité de stock *", "choix", [(u["id"], f"{u['nom']} ({u['code']})") for u in self.base.liste_unites()])]
         if self.base.a_droit("prix.ecrire"):
-            champs += [("prix_achat", "Prix d'achat", "nombre"), ("prix_vente", "Prix de vente", "nombre")]
-        champs += [("fournisseur_id", "Fournisseur habituel", "choix", choix_fournisseurs(self.base)), ("note", "Note", "zone")]
+            champs += [("prix_achat", "Prix d'achat (par unité)", "nombre"), ("prix_vente", "Prix de vente (par unité)", "nombre")]
+        champs += [("seuil", "Stock minimum (alerte)", "nombre"),
+                   ("fournisseur_id", "Fournisseur habituel", "choix", choix_fournisseurs(self.base))]
+        champs.append(("col2", "", "colonne"))
+        if a is None and self.base.a_droit("entrees.saisir"):
+            champs += [("info", "STOCK DE DÉPART — la quantité que vous avez déjà (facultatif)", "info"),
+                       ("stock_initial", "Quantité en stock aujourd'hui", "nombre"),
+                       ("depot_initial", "Elle se trouve dans", "choix", choix_depots(self.base))]
+        elif a is not None:
+            champs += [("info", f"Stock actuel : {fmt_qte(a['total'])} {a['unite']}. Pour le changer : Entrée (F2), Sortie (F3), "
+                                "Transfert (F4) ou Inventaire.", "info")]
+        champs += [("info", "CONDITIONNEMENT (facultatif) — seulement si l'article arrive en cartons, paquets… "
+                            "Ce n'est PAS la quantité en stock.", "info"),
+                   ("colis_nom", "Nom du colis (ex. carton)", "texte"),
+                   ("colis_qte", "Nombre d'unités dans un colis", "nombre"),
+                   ("code_barres", "Code-barres", "texte"), ("note", "Note", "texte")]
         return champs
 
     @action
     def nouveau(self):
         pce = self.base.trouver_unite("pce")
-        valeurs = {"unite_id": pce["id"] if pce else None, "famille_id": self.famille.valeur()}
+        depots = self.base.liste_depots()
+        valeurs = {"unite_id": pce["id"] if pce else None, "famille_id": self.famille.valeur(),
+                   "depot_initial": self.depot.valeur() or (depots[0]["id"] if depots else None)}
 
         def valider(v):
             return self.base.ajouter_article(**v)
 
-        aid = demander(self, "Nouvel article", self._champs(), valeurs, valider)
+        aid = demander(self, "Nouvel article", self._champs(), valeurs, valider, largeur=28)
         if aid:
             self.actualiser()
             self.tableau.selectionner(aid)
@@ -326,7 +341,7 @@ class EcranArticles(Ecran):
             self.base.modifier_article(aid, **v)
             return aid
 
-        if demander(self, f"Modifier « {a['designation']} »", self._champs(a), valeurs, valider):
+        if demander(self, f"Modifier « {a['designation']} »", self._champs(a), valeurs, valider, largeur=28):
             self.actualiser()
 
     @action
