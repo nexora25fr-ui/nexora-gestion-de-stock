@@ -66,6 +66,25 @@ def chemin_ressource(nom):
     return os.path.join(getattr(sys, "_MEIPASS", os.path.dirname(os.path.abspath(__file__))), nom)
 
 
+def echelle_affichage(racine):
+    """Agrandissement de l'affichage : celui de Windows (125 %, 150 %…), réduit si l'écran est trop petit pour que tout
+    tienne (le logiciel est dessiné pour 1366 × 768 au minimum). NEXORA_ECHELLE=1.2 force une valeur."""
+    force = os.environ.get("NEXORA_ECHELLE")
+    if force:
+        try:
+            return max(0.8, min(3.0, float(force.replace(",", "."))))
+        except ValueError:
+            pass
+    try:
+        dpi = racine.winfo_fpixels("1i")
+    except tk.TclError:
+        dpi = 96
+    echelle = max(1.0, dpi / 96)
+    largeur, hauteur = racine.winfo_screenwidth(), racine.winfo_screenheight()
+    tient = min(largeur / 1366, (hauteur - 40) / 728)  # place pour la barre des tâches
+    return round(max(1.0, min(echelle, tient)) if echelle > 1 else 1.0, 3)
+
+
 def dossier_donnees():
     d = os.environ.get("NEXORA_STOCK_DOSSIER") or os.path.join(os.path.expanduser("~"), "NEXORA Stock")
     os.makedirs(d, exist_ok=True)
@@ -93,7 +112,10 @@ class Application(tk.Tk):
             self.iconbitmap(default=chemin_ressource("nexora_stock.ico"))
         except tk.TclError:
             pass  # hors Windows
-        theme.appliquer(self)
+        self.echelle = echelle_affichage(self)
+        ui.ECHELLE = theme.ECHELLE = self.echelle
+        self.tk.call("tk", "scaling", self.echelle * 96 / 72)  # police et largeurs grandissent ensemble
+        theme.appliquer(self, self.echelle)
         self.dossier = dossier or dossier_donnees()
         self.chemin = os.path.join(self.dossier, "stock.db")
         self.dossier_sauvegardes = os.path.join(self.dossier, "sauvegardes")
@@ -104,7 +126,7 @@ class Application(tk.Tk):
         self.ecran, self.cle = None, None
         self.items_menu = {}
         self._msg_apres = None
-        largeur, hauteur = min(1366, self.winfo_screenwidth()), min(800, self.winfo_screenheight() - 60)
+        largeur, hauteur = min(ui.px(1366), self.winfo_screenwidth()), min(ui.px(800), self.winfo_screenheight() - 60)
         self.geometry(f"{largeur}x{hauteur}+0+0")
         self.minsize(1100, 650)
         if sys.platform == "win32":
@@ -251,7 +273,7 @@ class Application(tk.Tk):
         barre.pack(fill="x", side="bottom")
         corps = ttk.Frame(self)
         corps.pack(fill="both", expand=True)
-        self.menu = tk.Frame(corps, bg=theme.MENU_FOND, width=220)
+        self.menu = tk.Frame(corps, bg=theme.MENU_FOND, width=ui.px(220))
         self.menu.pack(side="left", fill="y")
         self.menu.pack_propagate(False)
         self.zone = ttk.Frame(corps)

@@ -14,7 +14,7 @@ import tableur
 import theme
 from db import GENRES, GENRES_DEPOT, MOTIFS, date_fr, date_iso, fmt, fmt_qte, nombre_import
 from ui import (SelecteurArticle, Tableau, action, carte_kpi, centrer, debut_mois, demander, lire_periode, message_copiable,
-                periode_defaut, titre_ecran)
+                periode_defaut, px, titre_ecran)
 
 VERSION = "1.0.0"
 TOUS = "— Tous —"
@@ -171,7 +171,7 @@ class EcranAccueil(Ecran):
             w.destroy()
         cartes = []
         if t["valeur_stock"] is not None:
-            cartes.append(("Valeur du stock", f"{fmt(t['valeur_stock'])}", f"{dev} au coût moyen · {fmt(t['valeur_vente'])} au prix de vente", False))
+            cartes.append(("Valeur du stock", f"{fmt(t['valeur_stock'])}", f"{dev} au coût moyen\n{fmt(t['valeur_vente'])} au prix de vente", False))
         cartes += [
             ("Articles", fmt(t["nb_articles"]), "actifs au catalogue", False),
             ("En alerte", fmt(t["alertes"]), "au minimum ou en dessous", t["alertes"] > 0),
@@ -210,19 +210,19 @@ class EcranArticles(Ecran):
         f = self.barre()
         ttk.Label(f, text="Rechercher").pack(side="left")
         self.recherche = tk.StringVar()
-        e = ttk.Entry(f, textvariable=self.recherche, width=30)
-        e.pack(side="left", padx=(6, 12))
+        e = ttk.Entry(f, textvariable=self.recherche, width=22)
+        e.pack(side="left", padx=(6, 10))
         e.focus_set()
         self._apres = None
         self.recherche.trace_add("write", lambda *a: self._planifier())
         ttk.Label(f, text="Famille").pack(side="left")
-        self.famille = Choix(f, choix_familles(self.base, TOUS), largeur=22, sur_changement=self.actualiser)
+        self.famille = Choix(f, choix_familles(self.base, TOUS), largeur=20, sur_changement=self.actualiser)
         self.famille.pack(side="left", padx=(6, 10))
         ttk.Label(f, text="Emplacement").pack(side="left")
-        self.depot = Choix(f, choix_depots(self.base, avec_tous=True), largeur=18, sur_changement=self.actualiser)
+        self.depot = Choix(f, choix_depots(self.base, avec_tous=True), largeur=16, sur_changement=self.actualiser)
         self.depot.pack(side="left", padx=(6, 10))
         self.filtre = Choix(f, [("", "Tous les articles"), ("en_stock", "En stock"), ("alerte", "En alerte (≤ minimum)"),
-                                ("rupture", "En rupture (0)")], largeur=18, sur_changement=self.actualiser)
+                                ("rupture", "En rupture (0)")], largeur=17, sur_changement=self.actualiser)
         self.filtre.pack(side="left", padx=(0, 10))
         self.inactifs = tk.BooleanVar()
         ttk.Checkbutton(f, text="Inactifs", variable=self.inactifs, command=self.actualiser).pack(side="left")
@@ -443,7 +443,7 @@ class FicheArticle(tk.Toplevel):
         self.hist.remplir(lignes)
         ttk.Button(c, text="Fermer", command=self.destroy).pack(anchor="e", pady=(10, 0))
         self.bind("<Escape>", lambda e: self.destroy())
-        centrer(self, ecran.winfo_toplevel(), 1150, 560)
+        centrer(self, ecran.winfo_toplevel(), min(px(1150), self.winfo_screenwidth() - 40), min(px(560), self.winfo_screenheight() - 80))
 
     def _ouvrir_bon(self):
         mid = self.hist.selection_id()
@@ -534,7 +534,7 @@ class CollerListe(tk.Toplevel):
         c.pack(fill="both", expand=True)
         ttk.Label(c, text="Une ligne par article. Pour indiquer la quantité en stock, terminez la ligne par « ; quantité ».\n"
                           "Exemple :  Ciment CPJ 45 ; 200   ·   Coude PVC 32 ; 150   ·   Robinet laiton 1/2",
-                  wraplength=640, justify="left").pack(anchor="w")
+                  wraplength=px(640), justify="left").pack(anchor="w")
         self.texte = tk.Text(c, width=80, height=16, font=(theme.POLICE, 10), relief="solid", bd=1)
         self.texte.pack(fill="both", expand=True, pady=8)
         g = ttk.Frame(c)
@@ -746,9 +746,9 @@ class SaisieBon(tk.Toplevel):
         m.columnconfigure(0, weight=1)
         d = ttk.Frame(m)
         d.grid(row=0, column=1, sticky="nw")
-        self.lbl_article = ttk.Label(d, text="Aucun article choisi", font=(theme.POLICE, 11, "bold"), foreground=theme.MARINE, wraplength=360)
+        self.lbl_article = ttk.Label(d, text="Aucun article choisi", font=(theme.POLICE, 11, "bold"), foreground=theme.MARINE, wraplength=px(360))
         self.lbl_article.grid(row=0, column=0, columnspan=3, sticky="w")
-        self.lbl_stock = ttk.Label(d, text="", foreground="#35594b", wraplength=360, justify="left")
+        self.lbl_stock = ttk.Label(d, text="", foreground="#35594b", wraplength=px(360), justify="left")
         self.lbl_stock.grid(row=1, column=0, columnspan=3, sticky="w", pady=(2, 8))
         ttk.Label(d, text="Quantité").grid(row=2, column=0, sticky="w")
         self.qte = tk.StringVar()
@@ -788,7 +788,7 @@ class SaisieBon(tk.Toplevel):
         self.bind("<Escape>", lambda e: self.fermer())
         self._motif_change()
         self._maj_total()
-        centrer(self, app, min(1200, app.winfo_screenwidth() - 40), min(800, app.winfo_screenheight() - 80))
+        centrer(self, app, min(px(1200), app.winfo_screenwidth() - 40), min(px(800), app.winfo_screenheight() - 80))
         self.deiconify()
         self.grab_set()
         self.after(100, self.selecteur.entree.focus_set)
@@ -1126,7 +1126,7 @@ class SaisieInventaire(tk.Toplevel):
         self.lignes = []
         self.bind("<Escape>", lambda e: self.destroy())
         self.actualiser()
-        centrer(self, ecran.winfo_toplevel(), min(1150, self.winfo_screenwidth() - 40), min(720, self.winfo_screenheight() - 80))
+        centrer(self, ecran.winfo_toplevel(), min(px(1150), self.winfo_screenwidth() - 40), min(px(720), self.winfo_screenheight() - 80))
         self.deiconify()
         self.after(100, self.e_rech.focus_set)
 
@@ -1400,7 +1400,7 @@ class EcranRapports(Ecran):
             ttk.Radiobutton(g, text=nom, value=cle, variable=self.choix, command=self._parametres).pack(anchor="w", pady=3)
         self.d = ttk.LabelFrame(corps, text=" Critères ", padding=12)
         self.d.pack(side="left", fill="both", expand=True)
-        self.desc = ttk.Label(self.d, wraplength=520, justify="left", style="Info.TLabel")
+        self.desc = ttk.Label(self.d, wraplength=px(520), justify="left", style="Info.TLabel")
         self.desc.grid(row=0, column=0, columnspan=4, sticky="w", pady=(0, 10))
         du, au = debut_mois(), datetime.date.today().strftime("%d/%m/%Y")
         self.w = {}
@@ -1977,7 +1977,7 @@ class EcranLicence(Ecran):
         ttk.Label(self, text=e["message"] or "Licence", font=(theme.POLICE, 13, "bold"), foreground=couleur).pack(anchor="w", pady=(0, 10))
         g = ttk.LabelFrame(self, text=" Code de ce PC ", padding=12)
         g.pack(fill="x")
-        ttk.Label(g, text="Communiquez ce code à NEXORA pour recevoir votre clé de licence (WhatsApp, SMS, e-mail).", wraplength=700).pack(anchor="w")
+        ttk.Label(g, text="Communiquez ce code à NEXORA pour recevoir votre clé de licence (WhatsApp, SMS, e-mail).", wraplength=px(700)).pack(anchor="w")
         f = ttk.Frame(g)
         f.pack(anchor="w", pady=8)
         code = ttk.Entry(f, font=(theme.POLICE, 16, "bold"), width=22, justify="center")

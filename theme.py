@@ -7,6 +7,7 @@ from tkinter import ttk
 
 VERSION = "1.0.0"
 SOUS_TITRE = "G E S T I O N   D E   S T O C K"
+ECHELLE = 1.0  # fixé au démarrage (écrans agrandis à 125 %, 150 %…)
 
 MARINE = "#04251e"
 BLEU = "#0b6b52"
@@ -27,7 +28,7 @@ def _mix(c1, c2, t):
     return "#%02x%02x%02x" % tuple(round(x + (y - x) * t) for x, y in zip(a, b))
 
 
-def appliquer(racine):
+def appliquer(racine, echelle=1.0):
     """Thème commun : à appeler une fois sur la fenêtre principale."""
     st = ttk.Style(racine)
     st.theme_use("clam")
@@ -59,7 +60,7 @@ def appliquer(racine):
     st.map("TNotebook.Tab", background=[("selected", BLANC), ("active", "#e2f0ea")], foreground=[("selected", BLEU)],
            padding=[("selected", (9, 7))], font=[("selected", (POLICE, 10, "bold"))])
     # tableaux : en-têtes bombés bleu marine
-    st.configure("Treeview", rowheight=26, background=BLANC, fieldbackground=BLANC, bordercolor="#9cc2b4")
+    st.configure("Treeview", rowheight=int(26 * echelle), background=BLANC, fieldbackground=BLANC, bordercolor="#9cc2b4")
     st.map("Treeview", background=[("selected", BLEU)], foreground=[("selected", BLANC)])
     st.configure("Treeview.Heading", background=BLEU, foreground=BLANC, relief="raised", borderwidth=2, padding=(6, 5),
                  font=(POLICE, 10, "bold"), lightcolor="#3f9a7c", darkcolor=MARINE, bordercolor=MARINE)
@@ -154,6 +155,7 @@ class Bandeau(tk.Canvas):
     HAUTEUR = 84
 
     def __init__(self, parent, nom_logiciel="NEXORA"):
+        self.HAUTEUR = int(84 * ECHELLE)
         super().__init__(parent, height=self.HAUTEUR, highlightthickness=0, bd=0, background=MARINE)
         self.infos = {}
         self.bind("<Configure>", lambda e: self.dessiner())
@@ -170,19 +172,20 @@ class Bandeau(tk.Canvas):
         degrade(self, w, h, MARINE, BLEU)
         self.create_rectangle(0, h - 4, w, h, fill=JAUNE, outline="")
         self.create_line(0, h - 4, w, h - 4, fill=JAUNE_CLAIR)
-        cube(self, 46, 42, 22)
-        texte_relief(self, 84, 30, "NEXORA", 24)
-        self.create_text(86, 58, text=SOUS_TITRE, anchor="w", fill=JAUNE_CLAIR, font=(POLICE, 8, "bold"))
+        e = ECHELLE
+        cube(self, 46 * e, 42 * e, 22 * e)
+        texte_relief(self, 84 * e, 30 * e, "NEXORA", 24)
+        self.create_text(86 * e, 58 * e, text=SOUS_TITRE, anchor="w", fill=JAUNE_CLAIR, font=(POLICE, 8, "bold"))
         i = self.infos or {}
-        y = 16
+        y = 16 * e
         if i.get("nom"):
             self.create_text(w - 18 + 1, y + 1, text=i["nom"], anchor="e", fill="#021510", font=(POLICE, 13, "bold"))
             self.create_text(w - 18, y, text=i["nom"], anchor="e", fill=BLANC, font=(POLICE, 13, "bold"))
-            y += 22
+            y += 22 * e
         for cle in ("adresse", "contacts", "mention"):
             if i.get(cle):
                 self.create_text(w - 18, y, text=i[cle], anchor="e", fill="#cfe8dd", font=(POLICE, 9))
-                y += 16
+                y += 16 * e
 
 
 class EcranConnexion(tk.Canvas):
@@ -200,7 +203,7 @@ class EcranConnexion(tk.Canvas):
         corps = ttk.Frame(self.carte, style="Carte.TFrame")
         corps.pack(fill="both", expand=True, padx=26, pady=(14, 20))
         ttk.Label(corps, text=titre, style="Carte.TLabel", font=(POLICE, 16, "bold"), foreground=BLEU).pack(anchor="w")
-        ttk.Label(corps, text=sous_titre, style="Carte.TLabel", foreground="#56756a", wraplength=300, justify="left").pack(anchor="w", pady=(2, 12))
+        ttk.Label(corps, text=sous_titre, style="Carte.TLabel", foreground="#56756a", wraplength=int(300 * ECHELLE), justify="left").pack(anchor="w", pady=(2, 12))
         self.vars, self.entrees = {}, {}
         for cle, libelle, genre in champs:
             ttk.Label(corps, text=libelle, style="Carte.TLabel").pack(anchor="w", pady=(6, 1))
@@ -213,7 +216,7 @@ class EcranConnexion(tk.Canvas):
                 voir = tk.BooleanVar(value=False)
                 ttk.Checkbutton(corps, text="Afficher le mot de passe", style="Carte.TCheckbutton", variable=voir,
                                 command=lambda e=e, v=voir: e.configure(show="" if v.get() else "•")).pack(anchor="w", pady=(3, 0))
-        self.erreur = ttk.Label(corps, text="", style="Erreur.TLabel", wraplength=300, justify="left")
+        self.erreur = ttk.Label(corps, text="", style="Erreur.TLabel", wraplength=int(300 * ECHELLE), justify="left")
         self.erreur.pack(anchor="w", pady=(10, 0))
         self.bouton = ttk.Button(corps, text=bouton, style="Accent.TButton", command=self.soumettre)
         self.bouton.pack(fill="x", pady=(8, 0))
@@ -221,7 +224,7 @@ class EcranConnexion(tk.Canvas):
             ttk.Button(corps, text="Mot de passe oublié ?", style="Lien.TButton", command=oublie).pack(pady=(10, 0))
         if licence_texte:
             tk.Frame(corps, background="#c5ddd3", height=1).pack(fill="x", pady=(12, 6))
-            ttk.Label(corps, text=licence_texte, style="Erreur.TLabel" if licence_alerte else "Carte.TLabel", wraplength=300, justify="left").pack(anchor="w")
+            ttk.Label(corps, text=licence_texte, style="Erreur.TLabel" if licence_alerte else "Carte.TLabel", wraplength=int(300 * ECHELLE), justify="left").pack(anchor="w")
             if licence_cb:
                 ttk.Button(corps, text="Activer une licence", style="Lien.TButton", command=licence_cb).pack(anchor="w", pady=(2, 0))
         self.bind("<Configure>", lambda e: self.dessiner())

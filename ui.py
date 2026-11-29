@@ -9,6 +9,12 @@ from db import DroitRefuse, date_fr, date_iso, fmt_qte, sans_accents
 
 VERSION = "1.0.0"
 POLICE = theme.POLICE
+ECHELLE = 1.0  # agrandissement de l'affichage (écran à 125 %, 150 %…) ; fixé au démarrage par app.py
+
+
+def px(n):
+    """Taille en pixels adaptée à l'écran : les largeurs grandissent avec le texte."""
+    return int(round(n * ECHELLE))
 
 
 def _fenetre(objet):
@@ -81,7 +87,7 @@ class Tableau(ttk.Frame):
         self.tree = ttk.Treeview(self, columns=[c[0] for c in colonnes], show="headings", height=hauteur, selectmode=selection)
         for cle, titre, largeur, ancre in colonnes:
             self.tree.heading(cle, text=titre, anchor=ancre if ancre != "e" else "e", command=lambda c=cle: self.trier(c))
-            self.tree.column(cle, width=largeur, minwidth=40, anchor=ancre, stretch=largeur >= 160)
+            self.tree.column(cle, width=px(largeur), minwidth=px(40), anchor=ancre, stretch=largeur >= 160)
         vsb = ttk.Scrollbar(self, orient="vertical", command=self.tree.yview)
         hsb = ttk.Scrollbar(self, orient="horizontal", command=self.tree.xview)
         self.tree.configure(yscrollcommand=vsb.set, xscrollcommand=hsb.set)
@@ -193,13 +199,13 @@ class Formulaire(tk.Toplevel):
         cadre.pack(fill="both", expand=True)
         ligne = 0
         if intro:
-            ttk.Label(cadre, text=intro, wraplength=460, justify="left", foreground="#35594b").grid(row=0, column=0, columnspan=2, sticky="w", pady=(0, 10))
+            ttk.Label(cadre, text=intro, wraplength=px(460), justify="left", foreground="#35594b").grid(row=0, column=0, columnspan=2, sticky="w", pady=(0, 10))
             ligne = 1
         premier = None
         for cle, libelle, genre, *options in champs:
             options = options[0] if options else None
             if genre == "info":
-                ttk.Label(cadre, text=libelle, wraplength=460, justify="left", style="Info.TLabel").grid(row=ligne, column=0, columnspan=2, sticky="w", pady=(6, 2))
+                ttk.Label(cadre, text=libelle, wraplength=px(460), justify="left", style="Info.TLabel").grid(row=ligne, column=0, columnspan=2, sticky="w", pady=(6, 2))
                 ligne += 1
                 continue
             if genre != "case":
@@ -234,7 +240,7 @@ class Formulaire(tk.Toplevel):
             self.widgets[cle] = (genre, w)
             self.vars[cle] = var
             ligne += 1
-        self.erreur = ttk.Label(cadre, text="", foreground=theme.ROUGE, wraplength=460, justify="left")
+        self.erreur = ttk.Label(cadre, text="", foreground=theme.ROUGE, wraplength=px(460), justify="left")
         self.erreur.grid(row=ligne, column=0, columnspan=2, sticky="w", pady=(6, 0))
         boutons = ttk.Frame(cadre)
         boutons.grid(row=ligne + 1, column=0, columnspan=2, sticky="e", pady=(10, 0))
@@ -292,7 +298,7 @@ def message_copiable(parent, titre, texte, valeur, consigne=""):
     f.configure(background=theme.BLEU_PALE)
     c = ttk.Frame(f, padding=20)
     c.pack(fill="both", expand=True)
-    ttk.Label(c, text=texte, wraplength=440, justify="left").pack(anchor="w")
+    ttk.Label(c, text=texte, wraplength=px(440), justify="left").pack(anchor="w")
     e = ttk.Entry(c, font=(POLICE, 16, "bold"), justify="center", width=26)
     e.insert(0, valeur)
     e.configure(state="readonly")
@@ -306,7 +312,7 @@ def message_copiable(parent, titre, texte, valeur, consigne=""):
     b = ttk.Button(c, text="Copier", command=copier)
     b.pack()
     if consigne:
-        ttk.Label(c, text=consigne, wraplength=440, justify="left", foreground=theme.ROUGE).pack(anchor="w", pady=(12, 0))
+        ttk.Label(c, text=consigne, wraplength=px(440), justify="left", foreground=theme.ROUGE).pack(anchor="w", pady=(12, 0))
     ttk.Button(c, text="J'ai bien noté", style="Accent.TButton", command=f.destroy).pack(pady=(14, 0))
     centrer(f, parent)
     f.deiconify()
@@ -467,7 +473,7 @@ def carte_kpi(parent, titre, valeur, note="", alerte=False):
     ttk.Label(f, text=titre.upper(), style="KpiTitre.TLabel").pack(anchor="w")
     ttk.Label(f, text=valeur, style="KpiAlerte.TLabel" if alerte else "KpiValeur.TLabel").pack(anchor="w")
     if note:
-        ttk.Label(f, text=note, style="KpiNote.TLabel", wraplength=170, justify="left").pack(anchor="w")
+        ttk.Label(f, text=note, style="KpiNote.TLabel", wraplength=px(170), justify="left").pack(anchor="w")
     return f
 
 
@@ -475,5 +481,5 @@ def titre_ecran(parent, titre, sous_titre=""):
     f = ttk.Frame(parent)
     ttk.Label(f, text=titre, style="Titre.TLabel").pack(anchor="w")
     if sous_titre:
-        ttk.Label(f, text=sous_titre, style="SousTitre.TLabel", wraplength=900, justify="left").pack(anchor="w", pady=(0, 2))
+        ttk.Label(f, text=sous_titre, style="SousTitre.TLabel", wraplength=px(900), justify="left").pack(anchor="w", pady=(0, 2))
     return f
