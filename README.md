@@ -18,7 +18,7 @@ Il fait partie de la gamme NEXORA : même technologie, même habillage et même 
 | Annulation | Mouvements inverses, motif obligatoire, réservée au directeur. Rien n'est jamais effacé |
 | Inventaires | Fiche de comptage « à l'aveugle », saisie au clavier ou à la douchette, écarts valorisés, ajustement par écart (les ventes pendant le comptage sont respectées) |
 | Alertes | Articles à commander par fournisseur, quantité suggérée d'après les ventes réelles, ruptures, articles dormants |
-| Rapports | Stock valorisé, stock par emplacement, stock à une date, mouvements, sorties par article, achats par fournisseur, valeur par emplacement. Impression, PDF ou vrai fichier Excel (.xlsx) |
+| Rapports | Stock valorisé, stock par emplacement, stock à une date, mouvements, sorties par article, achats par fournisseur, valeur par emplacement. Ils couvrent tous les magasins et dépôts, quel que soit leur nombre, et rappellent leurs critères (emplacement, famille). Un contrôle croisé automatique les compare à un calcul indépendant. Impression, PDF ou vrai fichier Excel (.xlsx) |
 | Import | Fichier Excel (.xlsx) ou CSV lus directement, colonnes reconnues par leur nom. Une simple liste peut aussi être collée |
 | Sécurité | 4 rôles (directeur, gestionnaire, magasinier sans les prix, consultation). Journal des actions et mouvements scellés (toute modification de la base hors logiciel est détectée), code de secours, code maître de l'éditeur |
 | Licence | Essai de 14 jours, puis lecture seule. Licence perpétuelle liée au PC, signée Ed25519, sans Internet |
@@ -48,7 +48,8 @@ Il fait partie de la gamme NEXORA : même technologie, même habillage et même 
 
 ```bash
 python app.py              # lancer le logiciel (données dans ~/NEXORA Stock)
-python -m unittest         # tous les tests (base, Excel, licence)
+python -m unittest         # tous les tests (base, Excel, licence, rapports)
+python -m unittest test_rapports   # contrôle croisé de tous les rapports : 1+1, 5+5, 10+10, 3+12 et 20+20 emplacements
 python app.py --verifier   # vérification sans fenêtre d'une installation
 ```
 

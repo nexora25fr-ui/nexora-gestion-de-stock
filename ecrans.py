@@ -45,8 +45,9 @@ def exporter_excel(parent, nom, feuilles):
 
 
 def choix_depots(base, avec_tous=False, actifs=True):
+    """actifs=False (filtres des listes et des rapports) : les emplacements désactivés restent consultables (historique)."""
     res = [(None, TOUS)] if avec_tous else []
-    return res + [(d["id"], f"{d['code']} — {d['nom']}") for d in base.liste_depots(actifs)]
+    return res + [(d["id"], f"{d['code']} — {d['nom']}" + ("" if d["actif"] else " (désactivé)")) for d in base.liste_depots(actifs)]
 
 
 def choix_familles(base, vide="— Aucune —"):
@@ -220,7 +221,7 @@ class EcranArticles(Ecran):
         self.famille = Choix(f, choix_familles(self.base, TOUS), largeur=20, sur_changement=self.actualiser)
         self.famille.pack(side="left", padx=(6, 10))
         ttk.Label(f, text="Emplacement").pack(side="left")
-        self.depot = Choix(f, choix_depots(self.base, avec_tous=True), largeur=16, sur_changement=self.actualiser)
+        self.depot = Choix(f, choix_depots(self.base, avec_tous=True, actifs=False), largeur=16, sur_changement=self.actualiser)
         self.depot.pack(side="left", padx=(6, 10))
         self.filtre = Choix(f, [("", "Tous les articles"), ("en_stock", "En stock"), ("alerte", "En alerte (≤ minimum)"),
                                 ("rupture", "En rupture (0)")], largeur=17, sur_changement=self.actualiser)
@@ -624,7 +625,7 @@ class EcranBons(Ecran):
         self.au = tk.StringVar(value=au)
         ttk.Entry(f, textvariable=self.au, width=11).pack(side="left", padx=(4, 12))
         ttk.Label(f, text="Emplacement").pack(side="left")
-        self.depot = Choix(f, choix_depots(self.base, avec_tous=True), largeur=22, sur_changement=self.actualiser)
+        self.depot = Choix(f, choix_depots(self.base, avec_tous=True, actifs=False), largeur=22, sur_changement=self.actualiser)
         self.depot.pack(side="left", padx=(6, 12))
         ttk.Label(f, text="Rechercher").pack(side="left")
         self.recherche = tk.StringVar()
@@ -1695,7 +1696,7 @@ class EcranRapports(Ecran):
         lignes = [
             ("periode", "Période du", lambda f: self._periode(f)),
             ("date", "Date", lambda f: ttk.Entry(f, textvariable=self.v_date, width=12)),
-            ("depot", "Emplacement", lambda f: Choix(f, choix_depots(self.base, avec_tous=True), largeur=30)),
+            ("depot", "Emplacement", lambda f: Choix(f, choix_depots(self.base, avec_tous=True, actifs=False), largeur=30)),
             ("famille", "Famille", lambda f: Choix(f, choix_familles(self.base, TOUS), largeur=30)),
             ("genre", "Type de bon", lambda f: Choix(f, [(None, TOUS)] + list(GENRES.items()), largeur=30)),
             ("motif", "Motif de sortie", lambda f: Choix(f, [(None, TOUS)] + list(MOTIFS["sortie"].items()), largeur=30)),

@@ -789,6 +789,13 @@ class Base:
         sql = "SELECT * FROM depots" + (" WHERE actif=1" if actifs_seulement else "") + " ORDER BY genre DESC, length(code), code"
         return self._q(sql)  # magasins d'abord, puis dépôts
 
+    def depots_rapport(self):
+        """Emplacements à montrer dans les rapports : TOUS les magasins et dépôts actifs, quel que soit leur nombre, plus
+        un emplacement désactivé qui aurait encore du stock (il ne doit jamais disparaître des chiffres)."""
+        return self._q("""SELECT * FROM depots d WHERE d.actif=1
+                          OR EXISTS (SELECT 1 FROM stocks s WHERE s.depot_id=d.id AND ABS(s.quantite) > 1e-9)
+                          ORDER BY d.genre DESC, length(d.code), d.code""")
+
     def depot(self, depot_id):
         d = self._un("SELECT * FROM depots WHERE id=?", (depot_id,))
         if not d:
@@ -877,7 +884,14 @@ class Base:
         return {f["id"]: f["chemin"] for f in self.liste_familles()}
 
     def _ids_famille(self, famille_id):
-        return [famille_id] + [r["id"] for r in self._q("SELECT id FROM familles WHERE parent_id=?", (famille_id,))]
+        """La famille et toutes ses sous-familles (à tous les niveaux, même si l'écran n'en crée que deux)."""
+        ids, a_voir = [famille_id], [famille_id]
+        while a_voir:
+            enfants = [r["id"] for r in self._q(f"SELECT id FROM familles WHERE parent_id IN ({','.join('?' * len(a_voir))})", a_voir)
+                       if r["id"] not in ids]
+            ids += enfants
+            a_voir = enfants
+        return ids
 
     def _famille_id(self, nom, parent_id=0, creer=False):
         nom = _texte(nom, 80)
@@ -1647,6 +1661,10 @@ class Base:
         if b["annule"]:
             raise ValueError("Ce bon est déjà annulé.")
         mvts = self._q("SELECT * FROM mouvements WHERE bon_id=? AND annulation=0 ORDER BY id DESC", (bon_id,))
+        for d in self._q(f"""SELECT DISTINCT d.nom FROM depots d WHERE d.actif=0 AND d.id IN
+                             (SELECT depot_id FROM mouvements WHERE bon_id=?)""", (bon_id,)):
+            raise ValueError(f"Annulation impossible : « {d['nom']} » est désactivé. Réactivez-le d'abord "
+                             "(Magasins et dépôts), sinon le stock remis en place y serait inaccessible.")
         if not self.stock_negatif_autorise():
             besoin = {}
             for m in mvts:
@@ -2016,7 +2034,8 @@ class Base:
                    COALESCE(SUM(CASE WHEN s.quantite > 1e-9 THEN 1 ELSE 0 END), 0) nb_articles,
                    COALESCE(SUM(CASE WHEN s.quantite > 1e-9 THEN s.quantite * a.cump ELSE 0 END), 0) valeur
             FROM depots d LEFT JOIN stocks s ON s.depot_id=d.id LEFT JOIN articles a ON a.id=s.article_id
-            WHERE d.actif=1 GROUP BY d.id ORDER BY d.genre DESC, length(d.code), d.code""")]
+            WHERE d.actif=1 OR EXISTS (SELECT 1 FROM stocks x WHERE x.depot_id=d.id AND ABS(x.quantite) > 1e-9)
+            GROUP BY d.id ORDER BY d.genre DESC, length(d.code), d.code""")]
         top = [dict(r) for r in self._q("""
             SELECT a.id, a.reference, a.designation, a.dimension, u.code unite, SUM(l.quantite) quantite, SUM(l.quantite * l.prix_unitaire) valeur
             FROM lignes_bon l JOIN bons b ON b.id=l.bon_id JOIN articles a ON a.id=l.article_id JOIN unites u ON u.id=a.unite_id
@@ -2037,18 +2056,21 @@ class Base:
         }
 
     def stock_par_emplacement(self, famille_id=None, recherche="", seulement_en_stock=True):
-        """Tableau croisé : une ligne par article, une colonne par emplacement actif, plus le total."""
+        """Tableau croisé : une ligne par article, une colonne par emplacement (tous les magasins et dépôts, quel que soit
+        leur nombre), plus le total. La somme des colonnes est toujours égale au total."""
         self._exiger("rapports.voir")
-        depots = self.liste_depots()
+        depots = self.depots_rapport()
         articles = self.liste_articles(recherche=recherche, famille_id=famille_id)
         q = {}
         for r in self._q("SELECT article_id, depot_id, quantite FROM stocks"):
             q[(r["article_id"], r["depot_id"])] = r["quantite"]
         lignes = []
         for a in articles:
-            if seulement_en_stock and abs(a["total"]) <= EPS:
-                continue
             a["par_depot"] = [q.get((a["id"], d["id"]), 0.0) for d in depots]
+            if seulement_en_stock and all(abs(x) <= EPS for x in a["par_depot"]):
+                continue
+            if a["cump"] is not None:  # valeur = somme des emplacements (égale aux cadres par emplacement du rapport)
+                a["valeur"] = sum(max(x, 0) for x in a["par_depot"]) * a["cump"]
             lignes.append(a)
         return {"depots": [dict(d) for d in depots], "lignes": lignes}
 
