@@ -41,16 +41,35 @@ def action(f):
     return enveloppe
 
 
+def zone_travail(widget):
+    """(x, y, largeur, hauteur) de la partie utile de l'écran : sous Windows, l'écran SANS la barre des tâches."""
+    try:
+        import ctypes
+        from ctypes import wintypes
+        r = wintypes.RECT()
+        if ctypes.windll.user32.SystemParametersInfoW(0x0030, 0, ctypes.byref(r), 0):  # SPI_GETWORKAREA
+            return r.left, r.top, r.right - r.left, r.bottom - r.top
+    except Exception:
+        pass
+    return 0, 0, widget.winfo_screenwidth(), widget.winfo_screenheight() - 60  # hors Windows : on garde une marge
+
+
 def centrer(fenetre, parent=None, largeur=None, hauteur=None):
+    """Taille et place une fenêtre pour qu'elle tienne ENTIÈREMENT dans la zone utile de l'écran (barre de titre comprise,
+    au-dessus de la barre des tâches) : les boutons du bas restent toujours visibles."""
     fenetre.update_idletasks()
-    w = largeur or fenetre.winfo_reqwidth()
-    h = hauteur or fenetre.winfo_reqheight()
+    zx, zy, zl, zh = zone_travail(fenetre)
+    barre = px(40)  # barre de titre et bords de la fenêtre
+    w = min(largeur or fenetre.winfo_reqwidth(), zl - px(16))
+    h = min(hauteur or fenetre.winfo_reqheight(), zh - barre)
     if parent is not None and parent.winfo_ismapped():
         x = parent.winfo_rootx() + max(0, (parent.winfo_width() - w) // 2)
         y = parent.winfo_rooty() + max(0, (parent.winfo_height() - h) // 3)
     else:
-        x = max(0, (fenetre.winfo_screenwidth() - w) // 2)
-        y = max(0, (fenetre.winfo_screenheight() - h) // 3)
+        x = zx + max(0, (zl - w) // 2)
+        y = zy + max(0, (zh - h - barre) // 3)
+    x = max(zx, min(x, zx + zl - w - px(8)))
+    y = max(zy, min(y, zy + zh - h - barre))
     fenetre.geometry(f"{w}x{h}+{x}+{y}")
 
 

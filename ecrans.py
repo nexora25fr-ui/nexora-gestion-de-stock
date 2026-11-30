@@ -463,7 +463,7 @@ class FicheArticle(tk.Toplevel):
         self.hist.remplir(lignes)
         ttk.Button(c, text="Fermer", command=self.destroy).pack(anchor="e", pady=(10, 0))
         self.bind("<Escape>", lambda e: self.destroy())
-        centrer(self, ecran.winfo_toplevel(), min(px(1150), self.winfo_screenwidth() - 40), min(px(560), self.winfo_screenheight() - 80))
+        centrer(self, ecran.winfo_toplevel(), px(1150), px(560))
 
     def _ouvrir_bon(self):
         mid = self.hist.selection_id()
@@ -816,7 +816,7 @@ class SaisieBon(tk.Toplevel):
             self.fournisseur.bind("<<ComboboxSelected>>", self._planifier_brouillon, add="+")
         self._motif_change()
         self._maj_total()
-        centrer(self, app, min(px(1200), app.winfo_screenwidth() - 40), min(px(800), app.winfo_screenheight() - 80))
+        centrer(self, app, px(1200), px(800))  # réduite automatiquement à la zone utile de l'écran
         self.deiconify()
         self.grab_set()
         self.after(150, self._proposer_reprise)
@@ -1257,7 +1257,7 @@ class SaisieInventaire(tk.Toplevel):
         self.lignes = []
         self.bind("<Escape>", lambda e: self.destroy())
         self.actualiser()
-        centrer(self, ecran.winfo_toplevel(), min(px(1150), self.winfo_screenwidth() - 40), min(px(720), self.winfo_screenheight() - 80))
+        centrer(self, ecran.winfo_toplevel(), px(1150), px(720))
         self.deiconify()
         self.after(100, self.e_rech.focus_set)
 
