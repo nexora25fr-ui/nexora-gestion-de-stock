@@ -41,6 +41,7 @@ Il fait partie de la gamme NEXORA : même technologie, même habillage et même 
 | `.github/workflows/installateur-windows.yml` | Fabrication automatique de l'installateur sur GitHub (onglet Actions) |
 | `manuel_utilisation.html` | Manuel du client (installé avec le logiciel) |
 | `MANUEL_PROCEDURE.md` | **Confidentiel NEXORA** : fabrication, installation, licences, récupération d'accès |
+| `commercial/` | Catalogue de prix (clients) et politique de prix (**confidentielle**), en PDF |
 
 ## Lancer et tester
 
