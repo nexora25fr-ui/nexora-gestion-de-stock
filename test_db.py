@@ -207,6 +207,47 @@ class TestMouvements(unittest.TestCase):
                     fournisseur_id=self.f)
         self.assertEqual({s["code"]: s["quantite"] for s in b.article(pvc)["stocks"]}["D1"], 150)
 
+    def test_bon_sur_n_emplacements_a_la_fois(self):
+        """Un seul bon de sortie qui puise dans les 10 emplacements (5 magasins + 5 dépôts), puis dans 15 après ajout."""
+        b = self.b
+        codes = [f"M{i}" for i in range(1, 6)] + [f"D{i}" for i in range(1, 6)]
+        pvc = b.ajouter_article("PVC DE 110", unite(b, "barre"), prix_achat=2350)
+        # une livraison fournisseur répartie sur les 10 emplacements : 100, 200, … 1000 barres
+        b.creer_bon("entree", "achat", self.d["M1"],
+                    [{"article_id": pvc, "quantite": 100 * (i + 1), "prix_unitaire": 2350, "depot_id": self.d[c]} for i, c in enumerate(codes)],
+                    fournisseur_id=self.f)
+        self.assertEqual(b.article(pvc)["total"], 5500)
+        # une sortie qui prend 10 barres dans CHACUN des 10 emplacements, plus un 2e article et le même article deux fois au D5
+        coude = b.ajouter_article("Coude PVC 110", unite(b, "pce"), prix_achat=900, stock_initial=40, depot_initial=self.d["D3"])
+        lignes = [{"article_id": pvc, "quantite": 10, "depot_id": self.d[c]} for c in codes]
+        lignes += [{"article_id": coude, "quantite": 25, "depot_id": self.d["D3"]}, {"article_id": pvc, "quantite": 990, "depot_id": self.d["D5"]}]
+        bid = b.creer_bon("sortie", "livraison", self.d["M1"], lignes, tiers="Chantier Calavi")
+        stocks = {s["code"]: s["quantite"] for s in b.article(pvc)["stocks"]}
+        self.assertEqual([stocks[c] for c in codes], [90, 190, 290, 390, 490, 590, 690, 790, 890, 0])
+        self.assertEqual({s["code"]: s["quantite"] for s in b.article(coude)["stocks"]}["D3"], 15)
+        bon = b.bon(bid)
+        self.assertTrue(bon["multi"])
+        self.assertEqual(len(bon["emplacements"]), 10)
+        self.assertEqual([l["depot_ligne_code"] for l in bon["lignes"]], codes + ["D3", "D5"])
+        for c in codes:
+            self.assertIn(bid, [x["id"] for x in b.liste_bons(depot_id=self.d[c])])
+        # le contrôle se fait sur le CUMUL par emplacement : 10 + 990 au D5 = 1000, une barre de plus est refusée
+        with self.assertRaises(ValueError) as e:
+            b.creer_bon("sortie", "vente", self.d["M1"], [{"article_id": pvc, "quantite": 1, "depot_id": self.d["D5"]}])
+        self.assertIn("Dépôt 5", str(e.exception))
+        # annulation : chaque quantité retourne dans SON emplacement
+        b.annuler_bon(bid, "Chantier reporté")
+        stocks = {s["code"]: s["quantite"] for s in b.article(pvc)["stocks"]}
+        self.assertEqual([stocks[c] for c in codes], [100 * (i + 1) for i in range(10)])
+        # au-delà de 5 + 5 : on ajoute 5 dépôts, un bon peut puiser dans les 15
+        nouveaux = [b.ajouter_depot(f"Dépôt {i}", "depot") for i in range(6, 11)]
+        b.creer_bon("entree", "achat", self.d["M1"], [{"article_id": pvc, "quantite": 7, "prix_unitaire": 2350, "depot_id": d} for d in nouveaux],
+                    fournisseur_id=self.f)
+        tous = [self.d[c] for c in codes] + nouveaux
+        bid = b.creer_bon("sortie", "vente", self.d["M1"], [{"article_id": pvc, "quantite": 1, "depot_id": d} for d in tous])
+        self.assertEqual(len(b.bon(bid)["emplacements"]), 15)
+        self.assertEqual(b.article(pvc)["total"], 5500 + 35 - 15)
+
     def test_quantites_entieres_ou_decimales_selon_unite(self):
         b = self.b
         with self.assertRaises(ValueError):
