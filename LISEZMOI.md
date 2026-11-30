@@ -11,3 +11,8 @@
   commerciale) ; outil de l'éditeur `emetteur_licences_stock.py` (même clé privée que la Gestion commerciale).
 - Sauvegarde automatique quotidienne (30 jours), sauvegarde sur clé USB, restauration contrôlée.
 - Installateur Windows (Inno Setup) fabriqué sur le PC de NEXORA ou automatiquement sur GitHub ; vérification `--verifier`.
+- Licence : l'offre (Boutique 2, Pro 5, Multi-sites 12+) est inscrite dans la clé (préfixe NS2) et limite les emplacements actifs.
+- Journal et mouvements scellés : toute modification du fichier de données hors du logiciel est signalée au directeur.
+- Coupures de courant : écriture immédiate sur le disque, brouillon automatique du bon en cours, sauvegardes toutes les 30 min
+  et à la fermeture, copie automatique vers un 2e emplacement (clé USB, autre disque, OneDrive).
+- Fiche article : stock de départ saisi à la création ; affichage adapté aux écrans agrandis (125 %, 150 %).

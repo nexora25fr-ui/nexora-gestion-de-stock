@@ -21,6 +21,7 @@ import ui
 from db import DroitRefuse
 
 VERSION = "1.0.0"
+SAUVEGARDE_MINUTES = 30  # sauvegarde automatique pendant le travail
 MODULES = (db, documents, droits, ecrans, ed25519, licence, tableur, theme, ui)
 
 MENU = [
@@ -122,6 +123,8 @@ class Application(tk.Tk):
         self.lic = licence.Licence(dossier_base=self.dossier, fichier_donnees=self.chemin) if avec_licence else None
         self.base = db.Base(self.chemin, exiger_connexion=True, licence=self.lic)
         self.base.sauvegarde_automatique(self.dossier_sauvegardes)
+        self._modifs_sauvees = self.base.cx.total_changes
+        self.after(SAUVEGARDE_MINUTES * 60 * 1000, self._sauvegarde_periodique)
         self.dernier_depot = {}
         self.ecran, self.cle = None, None
         self.items_menu = {}
@@ -292,6 +295,23 @@ class Application(tk.Tk):
             self.bind(touche, lambda e, g=genre: self.nouveau_bon(g))
         premier = next((cle for _s, items in MENU for cle, _l, d in items if self._autorise(d)), "licence")
         self.aller(premier)
+        self.after(300, self._controles_apres_connexion)
+
+    def _controles_apres_connexion(self):
+        """Après la connexion : alerte si les données ont été modifiées hors du logiciel ; rappel des bons non terminés."""
+        if not self.base.user:
+            return
+        if self.base.a_droit("journal.voir"):
+            try:
+                r = self.base.verifier_integrite()
+            except Exception:  # un contrôle qui échoue ne doit jamais empêcher de travailler
+                r = {"ok": True}
+            if not r["ok"]:
+                ecrans.alerte_integrite(self, r)
+        attente = self.base.brouillons_en_attente()
+        if attente:
+            noms = {"entree": "entrée (F2)", "sortie": "sortie (F3)", "transfert": "transfert (F4)"}
+            self.notifier("Bon non terminé à reprendre : " + ", ".join(noms.get(g, g) for g, _n, _d in attente))
 
     def _autorise(self, droits_requis):
         return not droits_requis or any(self.base.a_droit(d) for d in droits_requis)
@@ -437,14 +457,27 @@ class Application(tk.Tk):
             if os.path.exists(provisoire):
                 os.remove(provisoire)
             self.base = db.Base(self.chemin, exiger_connexion=True, licence=self.lic)
+            self._modifs_sauvees = self.base.cx.total_changes
         self.ecran, self.cle = None, None
         messagebox.showinfo("Restauration", "Sauvegarde restaurée. Reconnectez-vous.", parent=self)
         self.ecran_connexion()
+
+    def _sauvegarde_periodique(self):
+        """Toutes les 30 minutes : si des données ont changé, la sauvegarde du jour est remise à jour (et copiée au 2e dossier)."""
+        try:
+            if self.base.cx.total_changes != self._modifs_sauvees:
+                self.base.sauvegarde_automatique(self.dossier_sauvegardes, forcer=True)
+                self._modifs_sauvees = self.base.cx.total_changes
+        except Exception:
+            pass
+        self.after(SAUVEGARDE_MINUTES * 60 * 1000, self._sauvegarde_periodique)
 
     def quitter(self):
         try:
             if self.base.user:
                 self.base.deconnecter()
+            if self.base.cx.total_changes != self._modifs_sauvees:
+                self.base.sauvegarde_automatique(self.dossier_sauvegardes, forcer=True)
             self.base.fermer()
         except Exception:
             pass

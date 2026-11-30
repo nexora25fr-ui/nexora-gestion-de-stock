@@ -801,12 +801,91 @@ class SaisieBon(tk.Toplevel):
         ttk.Button(b, text="✔ Enregistrer le bon", style="Accent.TButton", command=self.enregistrer).pack(side="right")
         self.protocol("WM_DELETE_WINDOW", self.fermer)
         self.bind("<Escape>", lambda e: self.fermer())
+        self._brouillon_pret, self._apres_brouillon = False, None
+        if self.depot_dest is not None:
+            self.depot_dest.bind("<<ComboboxSelected>>", self._planifier_brouillon, add="+")
+        if self.fournisseur is not None:
+            self.fournisseur.bind("<<ComboboxSelected>>", self._planifier_brouillon, add="+")
         self._motif_change()
         self._maj_total()
         centrer(self, app, min(px(1200), app.winfo_screenwidth() - 40), min(px(800), app.winfo_screenheight() - 80))
         self.deiconify()
         self.grab_set()
-        self.after(100, self.selecteur.entree.focus_set)
+        self.after(150, self._proposer_reprise)
+
+    # -- brouillon : le bon en cours est enregistré à chaque changement (coupure de courant, fermeture par erreur)
+    def _contenu(self):
+        return {"motif": self.motif.valeur(), "date": self.date.get(), "depot": self.depot.valeur(),
+                "depot_dest": self.depot_dest.valeur() if self.depot_dest is not None else None,
+                "fournisseur": self.fournisseur.valeur() if self.fournisseur is not None else None,
+                "tiers": self.tiers.get(), "piece": self.piece.get(), "note": self.note.get(),
+                "lignes": [{"article_id": l["article"]["id"], "quantite": l["quantite"], "prix": l["prix"]} for l in self.lignes]}
+
+    def _sauver_brouillon(self, *_):
+        if not self._brouillon_pret:
+            return
+        if self._apres_brouillon:
+            self.after_cancel(self._apres_brouillon)
+            self._apres_brouillon = None
+        try:
+            self.base.enregistrer_brouillon(self.genre, self._contenu())
+        except Exception:  # le brouillon ne doit jamais gêner la saisie
+            pass
+
+    def _planifier_brouillon(self, *_):
+        if not self._brouillon_pret:
+            return
+        if self._apres_brouillon:
+            self.after_cancel(self._apres_brouillon)
+        self._apres_brouillon = self.after(600, self._sauver_brouillon)
+
+    def _proposer_reprise(self):
+        try:
+            b = self.base.lire_brouillon(self.genre)
+        except Exception:
+            b = None
+        if b and b.get("lignes"):
+            quand = datetime.datetime.fromisoformat(b["maj"]).strftime("%d/%m/%Y à %H:%M") if b.get("maj") else ""
+            if messagebox.askyesno("Bon non terminé", f"Un bon non terminé a été retrouvé : {len(b['lignes'])} ligne(s), "
+                                   f"dernière modification le {quand}.\n\nLe reprendre ?", parent=self):
+                self._restaurer(b)
+            else:
+                self.base.supprimer_brouillon(self.genre)
+        self._brouillon_pret = True
+        for v in (self.tiers, self.piece, self.note, self.date):
+            v.trace_add("write", self._planifier_brouillon)
+        self.selecteur.entree.focus_set()
+
+    def _restaurer(self, b):
+        if b.get("motif") in MOTIFS[self.genre]:
+            self.motif.choisir(b["motif"])
+            self._motif_change()
+        if b.get("date"):
+            self.date.set(b["date"])
+        if b.get("depot"):
+            self.depot.choisir(b["depot"])
+            self.selecteur.depot_id = self.depot.valeur()
+        if self.depot_dest is not None and b.get("depot_dest"):
+            self.depot_dest.choisir(b["depot_dest"])
+        if self.fournisseur is not None and b.get("fournisseur"):
+            self.fournisseur.choisir(b["fournisseur"])
+        for var, cle in ((self.tiers, "tiers"), (self.piece, "piece"), (self.note, "note")):
+            var.set(b.get(cle) or "")
+        retires = 0
+        for l in b.get("lignes", []):
+            try:
+                a = self.base.article(l["article_id"])
+            except ValueError:
+                retires += 1
+                continue
+            if not a["actif"]:
+                retires += 1
+                continue
+            self.lignes.append({"article": a, "quantite": l["quantite"], "prix": l.get("prix") or 0})
+        self._brouillon_pret = True
+        self._afficher()
+        if retires:
+            messagebox.showinfo("Bon repris", f"{retires} article(s) n'existent plus ou ont été désactivés : ils ont été retirés du bon.", parent=self)
 
     # -- en-tête
     def _motif_change(self):
@@ -816,6 +895,7 @@ class SaisieBon(tk.Toplevel):
         actif = motif in ("achat", "retour_fournisseur") or self.genre == "entree"
         self.fournisseur.configure(state="readonly" if actif else "disabled")
         self.lbl_fourn.configure(text="Fournisseur *" if motif == "achat" else "Fournisseur")
+        self._planifier_brouillon()
 
     def _depot_change(self):
         self.selecteur.depot_id = self.depot.valeur()
@@ -911,6 +991,7 @@ class SaisieBon(tk.Toplevel):
             res.append((i, v, tags))
         self.tableau.remplir(res, garder_selection=False)
         self._maj_total()
+        self._sauver_brouillon()
 
     def _maj_total(self):
         n = len(self.lignes)
@@ -953,8 +1034,17 @@ class SaisieBon(tk.Toplevel):
 
     # -- enregistrement
     def fermer(self):
-        if self.lignes and not messagebox.askyesno("Fermer", "Le bon n'est pas enregistré. Fermer quand même ?", parent=self):
-            return
+        if self.lignes:
+            garder = messagebox.askyesnocancel("Bon non enregistré", "Ce bon n'est pas encore enregistré.\n\nOui : le garder en "
+                                               "brouillon (il vous sera proposé à la prochaine ouverture).\nNon : l'abandonner.",
+                                               parent=self)
+            if garder is None:
+                return
+            if garder:
+                self._sauver_brouillon()
+            else:
+                self.base.supprimer_brouillon(self.genre)
+        self._brouillon_pret = False
         self.destroy()
 
     @action
@@ -967,6 +1057,8 @@ class SaisieBon(tk.Toplevel):
                                   depot_dest_id=self.depot_dest.valeur() if self.depot_dest else None, fournisseur_id=fournisseur,
                                   tiers=self.tiers.get(), reference_externe=self.piece.get(), note=self.note.get())
         self.app.dernier_depot[self.genre] = self.depot.valeur()
+        self._brouillon_pret = False
+        self.base.supprimer_brouillon(self.genre)
         numero = self.base.bon(bid)["numero"]
         self.lignes = []
         self.destroy()
@@ -1869,6 +1961,7 @@ class EcranJournal(Ecran):
         e.bind("<Return>", lambda ev: self.actualiser())
         ttk.Button(f, text="Afficher", command=self.actualiser).pack(side="left")
         ttk.Button(f, text="Exporter Excel", command=self.exporter).pack(side="right")
+        ttk.Button(f, text="Vérifier l'intégrité des données", command=self.verifier).pack(side="right", padx=6)
         self.tableau = Tableau(self, [("h", "Date et heure", 150, "w"), ("u", "Utilisateur", 150, "w"), ("a", "Action", 230, "w"),
                                       ("d", "Détail", 520, "w")], hauteur=12)
         self.tableau.pack(fill="both", expand=True)
@@ -1880,16 +1973,46 @@ class EcranJournal(Ecran):
                                          j["action"], j["detail"]], ()) for j in self.base.liste_journal(self.recherche.get())])
 
     @action
+    def verifier(self):
+        r = self.base.verifier_integrite()
+        if r["ok"]:
+            messagebox.showinfo("Intégrité des données", f"Aucune modification faite en dehors du logiciel.\n\n{r['lignes']} lignes du "
+                                "journal et de l'historique des mouvements contrôlées, et les quantités en stock correspondent à "
+                                "l'historique.", parent=self)
+        else:
+            alerte_integrite(self, r)
+            self.actualiser()
+
+    @action
     def exporter(self):
         exporter_excel(self, "Journal", {"nom": "Journal", "entetes": ["Date et heure", "Utilisateur", "Action", "Détail"],
                                          "lignes": self.tableau.lignes_affichees(), "formats": {i: "texte" for i in range(4)}})
 
 
+def alerte_integrite(parent, resultat):
+    """Avertit que des données ont été modifiées en dehors du logiciel. Le directeur peut, après vérification, accepter
+    l'état actuel (les quantités sont remises d'après l'historique) : c'est inscrit au journal."""
+    base = parent.base if hasattr(parent, "base") else parent.app.base
+    texte = ("ATTENTION : des données ont été modifiées EN DEHORS de NEXORA Stock (fichier de données ouvert avec un autre "
+             "programme).\n\n" + "\n\n".join(resultat["problemes"]) +
+             "\n\nSi personne ne l'a fait volontairement, ne travaillez pas sur ces chiffres : restaurez la dernière sauvegarde "
+             "saine (menu Sauvegardes) ou contactez NEXORA.")
+    if not base.a_droit("utilisateurs.gerer"):
+        messagebox.showwarning("Intégrité des données", texte + "\n\nPrévenez le directeur.", parent=parent)
+        return
+    if messagebox.askyesno("Intégrité des données", texte + "\n\nVoulez-vous, après vérification, ACCEPTER l'état actuel ? Les "
+                           "quantités seront remises d'après l'historique, et votre décision sera inscrite au journal.",
+                           parent=parent, icon="warning"):
+        demander(parent, "Accepter l'état actuel des données", [("motif", "Raison (obligatoire)", "texte")],
+                 bouton="Accepter et resceller", valider=lambda v: base.resceller(v["motif"]) or True)
+
+
 # ================================================================ sauvegardes
 class EcranSauvegardes(Ecran):
     titre = "Sauvegardes"
-    sous_titre = ("Une sauvegarde automatique est faite chaque jour à l'ouverture (30 jours conservés). Copiez aussi régulièrement "
-                  "vos données sur une clé USB : en cas de panne ou de vol du PC, c'est votre seule protection.")
+    sous_titre = ("Chaque opération validée est enregistrée sur le disque immédiatement, et le bon en cours de saisie est gardé en "
+                  "brouillon : une coupure de courant ne fait rien perdre. En plus, une copie complète est faite automatiquement à "
+                  "l'ouverture, toutes les 30 minutes de travail et à la fermeture (30 jours conservés).")
 
     def __init__(self, parent, app):
         super().__init__(parent, app)
@@ -1898,15 +2021,37 @@ class EcranSauvegardes(Ecran):
         self.bouton(b, "Sauvegarder sur clé USB…", self.vers, "sauvegarde.faire")
         self.bouton(b, "Ouvrir le dossier", lambda: ouvrir_fichier(app.dossier_sauvegardes))
         self.bouton(b, "Restaurer une sauvegarde…", self.restaurer, "sauvegarde.restaurer", "Danger.TButton", cote="right")
+        c = ttk.LabelFrame(self, text=" Copie automatique vers un 2e emplacement (conseillé) ", padding=8)
+        c.pack(fill="x", pady=(0, 8))
+        ttk.Label(c, text="Si le PC est volé ou tombe en panne, les sauvegardes qui sont dessus disparaissent avec lui. Choisissez une "
+                          "clé USB laissée branchée, un autre disque, ou un dossier OneDrive / Google Drive : chaque sauvegarde "
+                          "automatique y sera aussi copiée.", wraplength=px(950), justify="left").pack(anchor="w")
+        l2 = ttk.Frame(c)
+        l2.pack(fill="x", pady=(6, 0))
+        self.copie = ttk.Label(l2, style="Info.TLabel")
+        self.copie.pack(side="left")
+        self.bouton(l2, "Retirer", self.retirer_copie, "parametres.ecrire", cote="right")
+        self.bouton(l2, "Choisir le dossier…", self.choisir_copie, "parametres.ecrire", cote="right")
         self.info = ttk.Label(self, style="Info.TLabel")
         self.info.pack(anchor="w", pady=(0, 6))
-        self.tableau = Tableau(self, [("nom", "Fichier", 320, "w"), ("date", "Date", 160, "w"), ("taille", "Taille", 100, "e")], hauteur=12)
+        self.tableau = Tableau(self, [("nom", "Fichier", 320, "w"), ("date", "Date", 160, "w"), ("taille", "Taille", 100, "e")], hauteur=10)
         self.tableau.pack(fill="both", expand=True)
         self.actualiser()
 
     def actualiser(self):
         d = self.app.dossier_sauvegardes
-        self.info.config(text=f"Dossier des sauvegardes : {d}\nDonnées actuelles : {self.base.chemin}")
+        e = self.base.etat_sauvegardes()
+        derniere = datetime.datetime.fromisoformat(e["derniere_sauvegarde_auto"]).strftime("%d/%m/%Y à %H:%M") if e["derniere_sauvegarde_auto"] else "—"
+        self.info.config(text=f"Dernière sauvegarde automatique : {derniere}\nDossier des sauvegardes : {d}\nDonnées actuelles : {self.base.chemin}")
+        if e["dossier_sauvegarde_2"]:
+            texte = f"Copie vers : {e['dossier_sauvegarde_2']}"
+            if e["echec_copie_2"]:
+                texte += f"   —   ÉCHEC de la dernière copie ({e['echec_copie_2']}) : vérifiez que la clé ou le disque est branché."
+            elif e["derniere_copie_2"]:
+                texte += f"   —   dernière copie le {datetime.datetime.fromisoformat(e['derniere_copie_2']).strftime('%d/%m/%Y à %H:%M')}"
+            self.copie.config(text=texte, foreground=theme.ROUGE if e["echec_copie_2"] else theme.BLEU)
+        else:
+            self.copie.config(text="Aucun 2e emplacement choisi.", foreground=theme.ROUGE)
         lignes = []
         try:
             for i, nom in enumerate(sorted((f for f in os.listdir(d) if f.endswith(".db")), key=lambda f: os.path.getmtime(os.path.join(d, f)), reverse=True)):
@@ -1916,6 +2061,24 @@ class EcranSauvegardes(Ecran):
         except OSError:
             pass
         self.tableau.remplir(lignes)
+
+    @action
+    def choisir_copie(self):
+        dossier = filedialog.askdirectory(parent=self, title="Choisir le 2e emplacement des sauvegardes (clé USB, autre disque…)")
+        if dossier:
+            self.base.enregistrer_parametres({"dossier_sauvegarde_2": dossier})
+            ok = self.base.sauvegarde_automatique(self.app.dossier_sauvegardes, forcer=True)
+            self.actualiser()
+            e = self.base.etat_sauvegardes()
+            if ok and not e["echec_copie_2"]:
+                messagebox.showinfo("Copie automatique", f"Chaque sauvegarde automatique sera aussi copiée dans :\n{dossier}\n"
+                                    "(sous-dossier « NEXORA Stock - sauvegardes »). Une première copie vient d'être faite.", parent=self)
+
+    @action
+    def retirer_copie(self):
+        if messagebox.askyesno("Copie automatique", "Ne plus copier les sauvegardes vers le 2e emplacement ?", parent=self):
+            self.base.enregistrer_parametres({"dossier_sauvegarde_2": ""})
+            self.actualiser()
 
     @action
     def maintenant(self):

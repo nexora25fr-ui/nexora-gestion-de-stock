@@ -9,6 +9,9 @@ Principes :
   (tonne, m³, kg…), jamais pour une pièce, une barre ou un sac.
 """
 import datetime
+import hashlib
+import hmac
+import json
 import math
 import os
 import re
@@ -35,7 +38,7 @@ CHAMPS_ENTREPRISE = [
     ("rccm", "RCCM"),
     ("pied_page", "Mention en bas des documents"),
 ]
-OPTIONS_DEFAUT = {"devise": DEVISE_DEFAUT, "stock_negatif": "0", "jours_dormant": "90"}
+OPTIONS_DEFAUT = {"devise": DEVISE_DEFAUT, "stock_negatif": "0", "jours_dormant": "90", "dossier_sauvegarde_2": ""}
 
 GENRES = {"entree": "Entrée", "sortie": "Sortie", "transfert": "Transfert", "ajustement": "Ajustement d'inventaire"}
 MOTIFS = {
@@ -98,7 +101,7 @@ CREATE TABLE IF NOT EXISTS utilisateurs (
     cree_le TEXT NOT NULL DEFAULT (datetime('now', 'localtime')));
 CREATE TABLE IF NOT EXISTS journal (
     id INTEGER PRIMARY KEY, horodatage TEXT NOT NULL, utilisateur TEXT NOT NULL, action TEXT NOT NULL,
-    detail TEXT NOT NULL DEFAULT '');
+    detail TEXT NOT NULL DEFAULT '', sceau TEXT NOT NULL DEFAULT '');
 CREATE TABLE IF NOT EXISTS depots (
     id INTEGER PRIMARY KEY, code TEXT NOT NULL UNIQUE COLLATE NOCASE, nom TEXT NOT NULL UNIQUE COLLATE NOCASE,
     genre TEXT NOT NULL CHECK (genre IN ('magasin', 'depot')), adresse TEXT NOT NULL DEFAULT '',
@@ -154,11 +157,22 @@ CREATE TABLE IF NOT EXISTS mouvements (
     article_id INTEGER NOT NULL REFERENCES articles(id), depot_id INTEGER NOT NULL REFERENCES depots(id),
     quantite REAL NOT NULL, cout_unitaire REAL NOT NULL DEFAULT 0, stock_apres REAL NOT NULL DEFAULT 0,
     bon_id INTEGER NOT NULL REFERENCES bons(id), annulation INTEGER NOT NULL DEFAULT 0,
-    utilisateur TEXT NOT NULL DEFAULT '');
+    utilisateur TEXT NOT NULL DEFAULT '', sceau TEXT NOT NULL DEFAULT '');
 CREATE INDEX IF NOT EXISTS ix_mvt_article ON mouvements(article_id, date);
 CREATE INDEX IF NOT EXISTS ix_mvt_depot ON mouvements(depot_id, date);
 CREATE INDEX IF NOT EXISTS ix_mvt_bon ON mouvements(bon_id);
+CREATE TABLE IF NOT EXISTS brouillons (
+    utilisateur TEXT NOT NULL, genre TEXT NOT NULL, contenu TEXT NOT NULL, maj TEXT NOT NULL,
+    PRIMARY KEY (utilisateur, genre)) WITHOUT ROWID;
 """
+
+# Sceau : chaque ligne du journal et de l'historique des mouvements est scellée (empreinte chaînée à la ligne précédente).
+# Une ligne modifiée, ajoutée ou supprimée en dehors du logiciel (ex. avec un éditeur de base de données) est détectée.
+CHAMPS_SCEAU = {
+    "journal": ("id", "horodatage", "utilisateur", "action", "detail"),
+    "mouvements": ("id", "date", "horodatage", "article_id", "depot_id", "quantite", "cout_unitaire", "stock_apres", "bon_id",
+                   "annulation", "utilisateur"),
+}
 
 
 class DroitRefuse(ValueError):
@@ -269,15 +283,23 @@ class Base:
         self.cx.create_function("sa", 1, sans_accents, deterministic=True)
         self.cx.execute("PRAGMA foreign_keys=ON")
         self.cx.execute("PRAGMA busy_timeout=5000")
+        self.cx.execute("PRAGMA synchronous=FULL")  # chaque enregistrement est écrit sur le disque : une coupure ne perd rien
         nouvelle = not self._q("SELECT name FROM sqlite_master WHERE type='table' AND name='parametres'")
         self.cx.executescript(SCHEMA)
         with self.cx:
+            for table in CHAMPS_SCEAU:  # bases créées avant le sceau
+                if "sceau" not in {r["name"] for r in self._q(f"PRAGMA table_info({table})")}:
+                    self.cx.execute(f"ALTER TABLE {table} ADD COLUMN sceau TEXT NOT NULL DEFAULT ''")
             if nouvelle:
                 self._poser("logiciel", CODE_LOGICIEL)
                 self._poser("cree_le", maintenant())
             if not self._q("SELECT 1 FROM unites LIMIT 1"):
                 self.cx.executemany("INSERT INTO unites(code, nom, decimale) VALUES (?,?,?)", UNITES_DEFAUT)
             self._poser("version", VERSION)
+        self._cle_sceau = hashlib.sha256(b"NEXORA-STOCK-sceau-v1|" + self._lire("cree_le").encode("utf-8")).digest()
+        if not self._lire("integrite_depuis"):
+            with self.cx:
+                self._sceller_tout()
 
     def fermer(self):
         self.cx.close()
@@ -369,8 +391,9 @@ class Base:
 
     def _journal(self, action, detail=""):
         """À appeler à l'intérieur de la transaction de l'opération journalisée : tout ou rien."""
-        self.cx.execute("INSERT INTO journal(horodatage, utilisateur, action, detail) VALUES (?,?,?,?)",
-                        (maintenant(), self._nom_utilisateur() or "—", action, str(detail)[:500]))
+        rowid = self.cx.execute("INSERT INTO journal(horodatage, utilisateur, action, detail) VALUES (?,?,?,?)",
+                                (maintenant(), self._nom_utilisateur() or "—", action, str(detail)[:500])).lastrowid
+        self._sceller("journal", rowid)
 
     def liste_journal(self, recherche="", limite=SEUIL_JOURNAL):
         self._exiger("journal.voir")
@@ -560,6 +583,136 @@ class Base:
             self._journal("Réinitialisation par code maître de l'éditeur", login)
         return nouveau_code
 
+    # ================================================================ intégrité (sceau)
+    @staticmethod
+    def _canon(v):
+        if v is None:
+            return ""
+        if isinstance(v, float):
+            return f"{v:.6f}"
+        return str(v)
+
+    def _calcul_sceau(self, precedent, row, table):
+        msg = table + "|" + precedent + "|" + "|".join(self._canon(row[c]) for c in CHAMPS_SCEAU[table])
+        return hmac.new(self._cle_sceau, msg.encode("utf-8"), hashlib.sha256).hexdigest()[:32]
+
+    def _ancre(self, table, dernier_id, dernier_sceau):
+        if not dernier_id:
+            return "0:"
+        return f"{dernier_id}:" + hmac.new(self._cle_sceau, f"ancre|{table}|{dernier_id}|{dernier_sceau}".encode("utf-8"),
+                                            hashlib.sha256).hexdigest()[:32]
+
+    def _sceller(self, table, rowid):
+        """(Dans la transaction en cours) Scelle la ligne, chaînée à la précédente, et met à jour l'ancre de fin de table."""
+        prec = self._un(f"SELECT sceau FROM {table} WHERE id<? ORDER BY id DESC LIMIT 1", (rowid,))
+        row = self._un(f"SELECT * FROM {table} WHERE id=?", (rowid,))
+        sceau = self._calcul_sceau(prec["sceau"] if prec else "", row, table)
+        self.cx.execute(f"UPDATE {table} SET sceau=? WHERE id=?", (sceau, rowid))
+        self._poser("ancre_" + table, self._ancre(table, rowid, sceau))
+
+    def _sceller_tout(self):
+        """(Dans une transaction) Scelle toutes les lignes existantes : première ouverture, ou rescellement par le directeur."""
+        for table in CHAMPS_SCEAU:
+            prec, dernier = "", None
+            for row in self._q(f"SELECT * FROM {table} ORDER BY id"):
+                prec = self._calcul_sceau(prec, row, table)
+                self.cx.execute(f"UPDATE {table} SET sceau=? WHERE id=?", (prec, row["id"]))
+                dernier = row["id"]
+            self._poser("ancre_" + table, self._ancre(table, dernier, prec))
+        self._poser("integrite_depuis", maintenant())
+
+    def _ecarts_stock(self):
+        """[(article_id, depot_id, quantité enregistrée, quantité d'après l'historique)] qui ne correspondent pas."""
+        mvt = {(r["article_id"], r["depot_id"]): r["q"] for r in self._q(
+            "SELECT article_id, depot_id, ROUND(SUM(quantite), 3) q FROM mouvements GROUP BY article_id, depot_id")}
+        stk = {(r["article_id"], r["depot_id"]): r["quantite"] for r in self._q("SELECT * FROM stocks")}
+        return [(a, d, stk.get((a, d), 0.0), mvt.get((a, d), 0.0)) for a, d in set(mvt) | set(stk)
+                if abs(stk.get((a, d), 0.0) - mvt.get((a, d), 0.0)) > 0.0005]
+
+    def verifier_integrite(self):
+        """Contrôle que le journal et l'historique des mouvements n'ont pas été modifiés en dehors du logiciel, et que les
+        quantités en stock correspondent à l'historique. Retourne {"ok", "problemes": [textes], "lignes": nombre contrôlé}."""
+        problemes, n = [], 0
+        for table, nom in (("journal", "Journal des actions"), ("mouvements", "Historique des mouvements de stock")):
+            prec, dernier, casse = "", None, False
+            for row in self._q(f"SELECT * FROM {table} ORDER BY id"):
+                n += 1
+                if row["sceau"] != self._calcul_sceau(prec, row, table):
+                    problemes.append(f"{nom} : la ligne n° {row['id']} a été modifiée ou ajoutée, ou une ligne qui la précède a été "
+                                     "supprimée, en dehors du logiciel.")
+                    casse = True
+                    break
+                prec, dernier = row["sceau"], row["id"]
+            if not casse and self._lire("ancre_" + table) != self._ancre(table, dernier, prec):
+                problemes.append(f"{nom} : des lignes ont été supprimées à la fin, en dehors du logiciel.")
+        ecarts = self._ecarts_stock()
+        if ecarts:
+            noms = []
+            for a, d, q_stock, q_hist in ecarts[:5]:
+                art = self._un("SELECT reference, designation FROM articles WHERE id=?", (a,))
+                dep = self._un("SELECT nom FROM depots WHERE id=?", (d,))
+                noms.append(f"{art['reference'] if art else a} {art['designation'] if art else ''} dans « {dep['nom'] if dep else d} » : "
+                            f"{fmt_qte(q_stock)} enregistré(s), {fmt_qte(q_hist)} d'après l'historique")
+            problemes.append(f"Quantités en stock modifiées en dehors du logiciel ({len(ecarts)} cas) :\n• " + "\n• ".join(noms))
+        return {"ok": not problemes, "problemes": problemes, "lignes": n, "depuis": self._lire("integrite_depuis")}
+
+    def resceller(self, motif):
+        """Directeur seulement, après une alerte : remet les quantités d'après l'historique et scelle l'état actuel.
+        L'opération est inscrite au journal avec son motif."""
+        self._exiger("utilisateurs.gerer")
+        motif = _texte(motif, 300)
+        if len(motif) < 3:
+            raise ValueError("Indiquez la raison (ex. « restauration après panne », « vérifié avec NEXORA »).")
+        with self.cx:
+            for a, d, _qs, qh in self._ecarts_stock():
+                self.cx.execute("""INSERT INTO stocks(article_id, depot_id, quantite) VALUES (?,?,?)
+                                   ON CONFLICT(article_id, depot_id) DO UPDATE SET quantite=excluded.quantite""", (a, d, qh))
+            self._sceller_tout()
+            self._journal("Données rescellées après une alerte d'intégrité", motif)
+
+    # ================================================================ brouillons de bons (rien n'est perdu en cas de coupure)
+    def enregistrer_brouillon(self, genre, contenu):
+        """Enregistre tout de suite le bon en cours de saisie (en-tête et lignes) de l'utilisateur connecté."""
+        if not self.user or genre not in DROIT_GENRE or not self.a_droit(DROIT_GENRE[genre]):
+            return
+        with self.cx:
+            if not contenu or not contenu.get("lignes"):
+                self.cx.execute("DELETE FROM brouillons WHERE utilisateur=? AND genre=?", (self.user["login"], genre))
+            else:
+                self.cx.execute("""INSERT INTO brouillons(utilisateur, genre, contenu, maj) VALUES (?,?,?,?)
+                                   ON CONFLICT(utilisateur, genre) DO UPDATE SET contenu=excluded.contenu, maj=excluded.maj""",
+                                (self.user["login"], genre, json.dumps(contenu, ensure_ascii=False), maintenant()))
+
+    def lire_brouillon(self, genre):
+        if not self.user:
+            return None
+        r = self._un("SELECT * FROM brouillons WHERE utilisateur=? AND genre=?", (self.user["login"], genre))
+        if not r:
+            return None
+        try:
+            contenu = json.loads(r["contenu"])
+        except ValueError:
+            return None
+        contenu["maj"] = r["maj"]
+        return contenu
+
+    def supprimer_brouillon(self, genre):
+        if self.user:
+            with self.cx:
+                self.cx.execute("DELETE FROM brouillons WHERE utilisateur=? AND genre=?", (self.user["login"], genre))
+
+    def brouillons_en_attente(self):
+        """[(genre, nombre de lignes, date)] des bons non terminés de l'utilisateur connecté."""
+        if not self.user:
+            return []
+        res = []
+        for r in self._q("SELECT * FROM brouillons WHERE utilisateur=? ORDER BY maj DESC", (self.user["login"],)):
+            try:
+                res.append((r["genre"], len(json.loads(r["contenu"]).get("lignes", [])), r["maj"]))
+            except ValueError:
+                pass
+        return res
+
     # ================================================================ paramètres
     def parametres(self):
         valeurs = {cle: "" for cle, _ in CHAMPS_ENTREPRISE}
@@ -587,6 +740,8 @@ class Base:
             if j < 7 or j > 3650 or j != int(j):
                 raise ValueError("Le délai « article dormant » doit être un nombre de jours entre 7 et 3650.")
             valeurs = dict(valeurs, jours_dormant=str(int(j)))
+        if valeurs.get("dossier_sauvegarde_2") and not os.path.isdir(valeurs["dossier_sauvegarde_2"]):
+            raise ValueError("Le dossier de la copie automatique est introuvable (clé USB débranchée ?).")
         with self.cx:
             for cle in cles:
                 if cle in valeurs:
@@ -1313,10 +1468,11 @@ class Base:
                            ON CONFLICT(article_id, depot_id) DO UPDATE SET quantite=round(quantite + excluded.quantite, 3)""",
                         (article_id, depot_id, round(dq, 3)))
         stock_apres = self._stock_depot(article_id, depot_id)
-        self.cx.execute("""INSERT INTO mouvements(date, horodatage, article_id, depot_id, quantite, cout_unitaire, stock_apres,
-                                                  bon_id, annulation, utilisateur) VALUES (?,?,?,?,?,?,?,?,?,?)""",
-                        (date, maintenant(), article_id, depot_id, round(dq, 3), round(cout, 4), stock_apres, bon_id,
-                         int(annulation), self._nom_utilisateur()))
+        rowid = self.cx.execute("""INSERT INTO mouvements(date, horodatage, article_id, depot_id, quantite, cout_unitaire, stock_apres,
+                                                          bon_id, annulation, utilisateur) VALUES (?,?,?,?,?,?,?,?,?,?)""",
+                                (date, maintenant(), article_id, depot_id, round(dq, 3), round(cout, 4), stock_apres, bon_id,
+                                 int(annulation), self._nom_utilisateur())).lastrowid
+        self._sceller("mouvements", rowid)
 
     def _controler_lignes(self, genre, depot_id, lignes):
         """Vérifie les lignes d'un bon ; retourne [(article, quantite, prix)] avec les quantités arrondies."""
@@ -1909,20 +2065,53 @@ class Base:
         verifier_sauvegarde(chemin)
         return chemin
 
-    def sauvegarde_automatique(self, dossier, garder=30):
-        """Une sauvegarde par jour au démarrage (sans contrôle de droits) ; garde les `garder` plus récentes."""
-        jour = datetime.date.today().isoformat()
+    def sauvegarde_automatique(self, dossier, garder=30, forcer=False):
+        """Sauvegarde automatique, sans contrôle de droits : une copie par jour (auto_AAAA-MM-JJ.db), créée à la première
+        ouverture du jour et REMISE À JOUR quand forcer=True (toutes les 30 minutes de travail et à la fermeture).
+        Les `garder` plus récentes sont conservées. Si un 2e dossier est choisi (clé USB laissée branchée, autre disque,
+        dossier OneDrive / Google Drive), la copie y est aussi faite. Ne lève jamais d'erreur : retourne True si réussie."""
+        import shutil
+        nom = f"auto_{datetime.date.today().isoformat()}.db"
         try:
             os.makedirs(dossier, exist_ok=True)
-            existantes = sorted(f for f in os.listdir(dossier) if f.startswith("auto_") and f.endswith(".db"))
-            if not any(f.startswith(f"auto_{jour}") for f in existantes):
-                self._copier_base(dossier, f"auto_{jour}.db")
-                existantes = sorted(f for f in os.listdir(dossier) if f.startswith("auto_") and f.endswith(".db"))
-            for f in existantes[:-garder] if len(existantes) > garder else []:
-                os.remove(os.path.join(dossier, f))
+            chemin = os.path.join(dossier, nom)
+            if forcer or not os.path.exists(chemin):
+                provisoire = self._copier_base(dossier, nom + ".tmp")  # copie vérifiée, puis remplacement d'un coup
+                os.replace(provisoire, chemin)
+            self._rotation(dossier, garder)
+            etat = {"derniere_sauvegarde_auto": maintenant()}
+            copie = self._lire("dossier_sauvegarde_2")
+            if copie:
+                try:
+                    cible = os.path.join(copie, "NEXORA Stock - sauvegardes")
+                    if not os.path.isdir(copie):
+                        raise OSError("dossier absent")
+                    os.makedirs(cible, exist_ok=True)
+                    shutil.copyfile(chemin, os.path.join(cible, nom + ".tmp"))
+                    os.replace(os.path.join(cible, nom + ".tmp"), os.path.join(cible, nom))
+                    self._rotation(cible, garder)
+                    etat["derniere_copie_2"] = maintenant()
+                    etat["echec_copie_2"] = ""
+                except OSError as e:
+                    etat["echec_copie_2"] = f"{maintenant()} : {e}"
+            with self.cx:
+                for cle, val in etat.items():
+                    self._poser(cle, val)
             return True
         except (OSError, sqlite3.Error, ValueError):
             return False  # une sauvegarde automatique ratée ne doit jamais empêcher de travailler
+
+    @staticmethod
+    def _rotation(dossier, garder):
+        existantes = sorted(f for f in os.listdir(dossier) if f.startswith("auto_") and f.endswith(".db"))
+        for f in existantes[:-garder] if len(existantes) > garder else []:
+            try:
+                os.remove(os.path.join(dossier, f))
+            except OSError:
+                pass
+
+    def etat_sauvegardes(self):
+        return {cle: self._lire(cle) for cle in ("derniere_sauvegarde_auto", "dossier_sauvegarde_2", "derniere_copie_2", "echec_copie_2")}
 
 
 def verifier_sauvegarde(chemin):

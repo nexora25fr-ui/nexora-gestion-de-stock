@@ -90,8 +90,16 @@ Chaque licence est **liée au PC** du client et **perpétuelle**. Une licence de
 **Émettre la licence.**
 1. Le client ouvre le menu **Licence** (ou « Activer une licence » sur l'écran de connexion) et vous envoie le **code du PC** (ex. `3F2A-91BC-07D4-EE10`).
 2. Branchez la clé USB et double-cliquez sur `NEXORA Stock\Licences_Stock.bat`, puis choisissez **1**.
-3. Saisissez le nom du client et son code PC.
-4. L'outil affiche la clé de licence et la note dans `licences_emises_stock.csv`.
+3. Saisissez le nom du client, son code PC et l'**offre achetée** :
+   - **B** = Boutique, 2 emplacements ;
+   - **P** = Pro, 5 emplacements ;
+   - **M** = Multi-sites, 12 emplacements ou plus (l'outil demande le nombre).
+4. L'outil affiche la clé de licence et la note dans `licences_emises_stock.csv`, avec l'offre.
+
+**Ce que fait l'offre dans le logiciel :**
+- La licence limite le nombre de magasins et dépôts actifs. L'essai, lui, n'a pas de limite.
+- Si le client utilise déjà plus d'emplacements que l'offre, l'activation est refusée avec un message clair : émettez alors l'offre qui correspond.
+- Pour une **montée en gamme**, émettez une nouvelle clé avec la nouvelle offre. Le client la colle dans **Licence** : elle remplace l'ancienne.
 5. Envoyez la clé au client. Il la colle dans **Licence**, puis clique **Activer**.
 
 L'outil vérifie que `cle_privee_EDITEUR.txt` est bien la clé de NEXORA (elle doit correspondre à la clé publique du logiciel). Sinon, il refuse.
@@ -99,7 +107,7 @@ L'outil vérifie que `cle_privee_EDITEUR.txt` est bien la clé de NEXORA (elle d
 Sans menu, en ligne de commande :
 
 ```
-py -3 emetteur_licences_stock.py licence "Nom du client" 3F2A-91BC-07D4-EE10
+py -3 emetteur_licences_stock.py licence "Nom du client" 3F2A-91BC-07D4-EE10 M 12
 ```
 
 ## 5. Le directeur a perdu son mot de passe
@@ -114,9 +122,17 @@ py -3 emetteur_licences_stock.py licence "Nom du client" 3F2A-91BC-07D4-EE10
   Ses **données ne sont pas touchées**.
 - **Un employé a perdu son mot de passe.** Le directeur lui en donne un nouveau : **Utilisateurs → Réinitialiser le mot de passe**.
 
-## 6. Sauvegardes, changement de PC
+## 6. Sauvegardes, coupures, changement de PC
 
-- **Automatique** : une sauvegarde par jour au démarrage, 30 jours conservés dans `NEXORA Stock\sauvegardes`.
+- **Coupure de courant** : rien n'est perdu.
+  - Chaque opération validée est écrite immédiatement sur le disque.
+  - Le bon en cours de saisie est gardé en brouillon et proposé à la réouverture.
+- **Fraude sur le fichier de données** : le journal et les mouvements sont scellés.
+  - Une modification faite avec un autre programme est signalée au directeur dès la connexion.
+  - Le directeur peut ensuite « accepter l'état actuel » : les quantités sont remises d'après l'historique, et sa décision est inscrite au journal.
+
+- **Automatique** : à l'ouverture, toutes les 30 minutes de travail et à la fermeture. Une copie par jour, 30 jours conservés dans `NEXORA Stock\sauvegardes`.
+- **2e emplacement (à régler chez chaque client)** : menu **Sauvegardes → Choisir le dossier**. Prenez une clé USB laissée branchée, un autre disque ou un dossier OneDrive / Google Drive : chaque copie automatique y est aussi faite.
 - **Clé USB** : menu **Sauvegardes → Sauvegarder sur clé USB**. Conseillez-le chaque semaine au client.
 - **Nouveau PC** :
   1. Installez NEXORA Stock.
