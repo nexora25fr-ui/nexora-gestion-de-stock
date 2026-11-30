@@ -38,6 +38,7 @@ Il fait partie de la gamme NEXORA : même technologie, même habillage et même 
 | `droits.py`, `theme.py` | Rôles et droits ; habillage NEXORA |
 | `emetteur_licences_stock.py`, `Licences_Stock.bat` | **Outil de l'éditeur**, à garder sur la clé USB |
 | `Construire_exe.bat`, `Fabriquer_installateur.bat`, `installateur.iss` | Fabrication du programme et de l'installateur |
+| `demo.py`, `Demo_NEXORA_Stock.bat` | **Démonstration** : quincaillerie fictive (5 magasins, 5 dépôts, 3 mois d'activité), recréée à chaque lancement dans « NEXORA Stock DEMO », sous la licence du PC. `NEXORA-Stock.exe --demo`, ou le raccourci « NEXORA Stock - Démonstration » du menu Démarrer |
 | `.github/workflows/installateur-windows.yml` | Fabrication automatique de l'installateur sur GitHub (onglet Actions) |
 | `manuel_utilisation.html`, `Manuel_utilisation_NEXORA_Stock.pdf` | Manuel du client (installé avec le logiciel) |
 | `documentation/` | Fabrication des manuels en PDF : `python fabriquer_manuels.py && node _pdf.js` |
@@ -51,6 +52,7 @@ python app.py              # lancer le logiciel (données dans ~/NEXORA Stock)
 python -m unittest         # tous les tests (base, Excel, licence, rapports)
 python -m unittest test_rapports   # contrôle croisé de tous les rapports : 1+1, 5+5, 10+10, 3+12 et 20+20 emplacements
 python app.py --verifier   # vérification sans fenêtre d'une installation
+python app.py --demo       # démonstration : directeur (ou gestion, magasin, compta) / demo2026
 ```
 
 ## À ne jamais mettre dans ce dépôt

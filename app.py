@@ -10,6 +10,7 @@ import traceback
 from tkinter import messagebox, ttk
 
 import db
+import demo
 import documents
 import droits
 import ecrans
@@ -22,7 +23,7 @@ from db import DroitRefuse
 
 VERSION = "1.0.0"
 SAUVEGARDE_MINUTES = 30  # sauvegarde automatique pendant le travail
-MODULES = (db, documents, droits, ecrans, ed25519, licence, tableur, theme, ui)
+MODULES = (db, demo, documents, droits, ecrans, ed25519, licence, tableur, theme, ui)
 
 MENU = [
     (None, [("accueil", "⌂   Tableau de bord", ("tableau.voir",))]),
@@ -105,10 +106,11 @@ def verifier_fichiers():
 
 
 class Application(tk.Tk):
-    def __init__(self, dossier=None, avec_licence=True):
+    def __init__(self, dossier=None, avec_licence=True, demo=False):
         super().__init__()
         self.withdraw()
-        self.title("NEXORA - Gestion de stock")
+        self.demo = demo
+        self.title("NEXORA - Gestion de stock" + ("  —  DÉMONSTRATION (données fictives, recréées à chaque lancement)" if demo else ""))
         try:
             self.iconbitmap(default=chemin_ressource("nexora_stock.ico"))
         except tk.TclError:
@@ -180,7 +182,11 @@ class Application(tk.Tk):
                                          champs, "Créer le compte", self._creer_directeur, **lic)
         else:
             champs = [("login", "Identifiant", "texte"), ("mdp", "Mot de passe", "secret")]
-            ecran = theme.EcranConnexion(self, self.base.identite_publique(), "Connexion", "Identifiez-vous pour accéder au stock.",
+            texte = "Identifiez-vous pour accéder au stock."
+            if self.demo:
+                texte = (f"DÉMONSTRATION : identifiant « directeur » (ou « gestion », « magasin », « compta »), "
+                         f"mot de passe « {demo.MOT_DE_PASSE} ». Données fictives, recréées à chaque lancement.")
+            ecran = theme.EcranConnexion(self, self.base.identite_publique(), "Connexion", texte,
                                          champs, "Se connecter", self._connecter, oublie=self.mot_de_passe_oublie, **lic)
         ecran.pack(fill="both", expand=True)
 
@@ -515,6 +521,7 @@ def verifier_installation():
         assert ed25519.verifier(ed25519.cle_publique(b"\x01" * 32), b"x", ed25519.signer(b"\x01" * 32, b"x"))
         assert len(lic.code) == 19
         b.fermer()
+        demo.creer(os.path.join(dossier, "demo.db"), jours=10).fermer()  # le mode démonstration est bien embarqué
         resultat, code = f"NEXORA Stock {VERSION} : installation vérifiée le {datetime.datetime.now():%d/%m/%Y %H:%M}\n", 0
     except Exception:  # le programme fenêtré n'a pas de console : le détail va dans le fichier
         resultat, code = f"NEXORA Stock {VERSION} : ÉCHEC de la vérification\n{traceback.format_exc()}", 1
@@ -528,6 +535,21 @@ def verifier_installation():
     return code
 
 
+def preparer_demo():
+    """« --demo » : recrée la base de démonstration dans son propre dossier (jamais celui des vraies données)."""
+    dossier = demo.dossier_demo()
+    reel = os.environ.get("NEXORA_STOCK_DOSSIER") or os.path.join(os.path.expanduser("~"), "NEXORA Stock")
+    if os.path.normcase(os.path.abspath(dossier)) == os.path.normcase(os.path.abspath(reel)):
+        raise RuntimeError("Le dossier de démonstration ne peut pas être celui des vraies données.")
+    os.makedirs(dossier, exist_ok=True)
+    chemin = os.path.join(dossier, "stock.db")
+    for suffixe in ("", "-wal", "-shm", "-journal"):
+        if os.path.exists(chemin + suffixe):
+            os.remove(chemin + suffixe)
+    demo.creer(chemin).fermer()
+    return dossier
+
+
 def main():
     if "--verifier" in sys.argv:
         sys.exit(verifier_installation())
@@ -539,7 +561,7 @@ def main():
             pass
     verifier_fichiers()
     try:
-        app = Application()
+        app = Application(dossier=preparer_demo(), demo=True) if "--demo" in sys.argv else Application()
     except Exception as e:  # base illisible, disque plein…
         racine = tk.Tk()
         racine.withdraw()

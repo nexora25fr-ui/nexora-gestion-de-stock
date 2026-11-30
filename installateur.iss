@@ -42,6 +42,7 @@ Source: "Manuel_utilisation_NEXORA_Stock.pdf"; DestDir: "{app}"; Flags: ignoreve
 [Icons]
 Name: "{autoprograms}\NEXORA Stock"; Filename: "{app}\NEXORA-Stock.exe"
 Name: "{autoprograms}\Manuel d'utilisation NEXORA Stock"; Filename: "{app}\Manuel_utilisation_NEXORA_Stock.pdf"
+Name: "{autoprograms}\NEXORA Stock - Démonstration"; Filename: "{app}\NEXORA-Stock.exe"; Parameters: "--demo"; Comment: "Quincaillerie fictive pour découvrir le logiciel (vos données ne sont pas touchées)"
 Name: "{autodesktop}\NEXORA Stock"; Filename: "{app}\NEXORA-Stock.exe"; Tasks: bureau
 
 [Run]
