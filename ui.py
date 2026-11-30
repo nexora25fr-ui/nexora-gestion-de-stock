@@ -358,7 +358,7 @@ class SelecteurArticle(ttk.Frame):
     une douchette (lecteur de codes-barres) tape le code puis « Entrée » : l'article est choisi directement.
     sur_choix(article) est appelée avec la fiche de l'article choisi."""
 
-    def __init__(self, parent, base, sur_choix, depot_id=None, hauteur=7, filtre_ids=None):
+    def __init__(self, parent, base, sur_choix, depot_id=None, hauteur=7, filtre_ids=None, sur_saisie=None):
         super().__init__(parent)
         self.base, self.sur_choix = base, sur_choix
         self.depot_id = depot_id
@@ -386,12 +386,22 @@ class SelecteurArticle(ttk.Frame):
         self.entree.bind("<Down>", lambda e: self._descendre())
         self.liste.bind("<Return>", lambda e: self._choisir_liste())
         self.liste.bind("<Double-1>", lambda e: self._choisir_liste())
+        # un clic (ou les flèches) choisit tout de suite l'article surligné : ce qui est surligné est toujours ce qui sera ajouté
+        self.liste.bind("<<ListboxSelect>>", lambda e: self._apercu())
+        self.sur_saisie = sur_saisie
         self.liste.bind("<Up>", lambda e: self._monter())
 
     def _planifier(self):
+        if self.sur_saisie:
+            self.sur_saisie()  # nouvelle recherche : l'article choisi avant ne compte plus
         if self._apres:
             self.after_cancel(self._apres)
         self._apres = self.after(180, self.rechercher)
+
+    def _apercu(self):
+        sel = self.liste.curselection()
+        if sel and sel[0] < len(self._resultats):
+            self._choisir(self._resultats[sel[0]]["id"], focus=False)
 
     def rechercher(self):
         self._apres = None
@@ -463,13 +473,13 @@ class SelecteurArticle(ttk.Frame):
             self._choisir(self._resultats[sel[0]]["id"])
         return "break"
 
-    def _choisir(self, article_id):
+    def _choisir(self, article_id, focus=True):
         try:
             a = self.base.article(article_id)
         except ValueError as e:
             messagebox.showerror("Article", str(e), parent=_fenetre(self))
             return
-        self.sur_choix(a)
+        self.sur_choix(a, focus=focus)
 
     def vider(self):
         self.var.set("")

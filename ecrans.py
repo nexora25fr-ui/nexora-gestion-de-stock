@@ -739,14 +739,16 @@ class SaisieBon(tk.Toplevel):
             ttk.Label(h, text="Arrivée").grid(row=1, column=2, sticky="w")
             self.depot_dest = Choix(h, depots, depots[1][0] if len(depots) > 1 else None, largeur=30)
             self.depot_dest.grid(row=1, column=3, columnspan=2, sticky="w", padx=(6, 18))
-        self.fournisseur = None
+        self.fournisseur, self.btn_fourn, self._fourn_visible = None, None, False
         self.lbl_fourn = ttk.Label(h, text="Fournisseur")
         if genre in ("entree", "sortie"):
             self.lbl_fourn.grid(row=2, column=0, sticky="w")
             self.fournisseur = Choix(h, choix_fournisseurs(self.base), largeur=30)
             self.fournisseur.grid(row=2, column=1, sticky="w", padx=(6, 4), pady=3)
+            self.btn_fourn = None
             if self.base.a_droit("fournisseurs.ecrire"):
-                ttk.Button(h, text="＋", width=3, command=self._nouveau_fournisseur).grid(row=2, column=1, sticky="e", padx=(0, 18))
+                self.btn_fourn = ttk.Button(h, text="＋", width=3, command=self._nouveau_fournisseur)
+                self.btn_fourn.grid(row=2, column=1, sticky="e", padx=(0, 18))
             ttk.Label(h, text="Client / chantier" if genre == "sortie" else "Client (retour)").grid(row=1, column=2, sticky="w")
             self.tiers = tk.StringVar()
             ttk.Entry(h, textvariable=self.tiers, width=32).grid(row=1, column=3, columnspan=2, sticky="w", padx=(6, 18))
@@ -761,7 +763,8 @@ class SaisieBon(tk.Toplevel):
         # ---- ajout d'article
         m = ttk.LabelFrame(c, text=" Ajouter un article ", padding=8)
         m.pack(fill="x", pady=(8, 0))
-        self.selecteur = SelecteurArticle(m, self.base, self._choisir, depot_id=self.depot.valeur(), hauteur=5)
+        self.selecteur = SelecteurArticle(m, self.base, self._choisir, depot_id=self.depot.valeur(), hauteur=5,
+                                          sur_saisie=self._aucun_article)
         self.selecteur.grid(row=0, column=0, rowspan=4, sticky="nsew", padx=(0, 14))
         m.columnconfigure(0, weight=1)
         d = ttk.Frame(m)
@@ -897,8 +900,11 @@ class SaisieBon(tk.Toplevel):
         if self.fournisseur is None:
             return
         motif = self.motif.valeur()
-        actif = motif in ("achat", "retour_fournisseur") or self.genre == "entree"
-        self.fournisseur.configure(state="readonly" if actif else "disabled")
+        # le fournisseur ne sert qu'aux entrées et au retour au fournisseur : ailleurs, la ligne disparaît
+        self._fourn_visible = self.genre == "entree" or motif == "retour_fournisseur"
+        for w in (self.lbl_fourn, self.fournisseur, self.btn_fourn):
+            if w is not None:
+                w.grid() if self._fourn_visible else w.grid_remove()
         self.lbl_fourn.configure(text="Fournisseur *" if motif == "achat" else "Fournisseur")
         self._planifier_brouillon()
 
@@ -921,17 +927,26 @@ class SaisieBon(tk.Toplevel):
         did = self.depot.valeur()
         return next((s["quantite"] for s in article["stocks"] if s["depot_id"] == did), 0.0)
 
-    def _choisir(self, a, garder=False):
+    def _aucun_article(self):
+        if self.article is not None:
+            self.article = None
+            self.lbl_article.config(text="Aucun article choisi")
+            self.lbl_stock.config(text="", foreground="#35594b")
+
+    def _choisir(self, a, garder=False, focus=True):
         self.article = a
         self.lbl_article.config(text=f"{a['reference']} — {a['designation']} {a['dimension']}".strip())
         dispo = self._dispo(a)
         info = f"Disponible ici : {fmt_qte(dispo)} {a['unite']}   ·   total : {fmt_qte(a['total'])} {a['unite']}"
+        manque = self.genre != "entree" and dispo <= 0
+        if manque:
+            info = "RIEN EN STOCK DANS CET EMPLACEMENT — " + info
         if a["cump"] is not None:
             info += f"\nCoût moyen : {fmt(a['cump'])}   ·   dernier prix d'achat : {fmt(a['prix_achat'])}"
         deja = sum(l["quantite"] for l in self.lignes if l["article"]["id"] == a["id"])
         if deja:
             info += f"\nDéjà dans ce bon : {fmt_qte(deja)} {a['unite']}"
-        self.lbl_stock.config(text=info)
+        self.lbl_stock.config(text=info, foreground=theme.ROUGE if manque else "#35594b")
         unites = [(1.0, f"{a['unite_nom']} ({a['unite']})")]
         if a["colis_qte"]:
             unites.append((float(a["colis_qte"]), f"{a['colis_nom']} de {fmt_qte(a['colis_qte'])}"))
@@ -940,8 +955,9 @@ class SaisieBon(tk.Toplevel):
             self.qte.set("")
             if self.e_prix is not None:
                 self.prix.set(fmt_qte(a["prix_achat"]) if a["prix_achat"] else "")
-        self.e_qte.focus_set()
-        self.e_qte.select_range(0, "end")
+        if focus:
+            self.e_qte.focus_set()
+            self.e_qte.select_range(0, "end")
 
     @action
     def ajouter(self):
@@ -963,8 +979,11 @@ class SaisieBon(tk.Toplevel):
             deja = sum(l["quantite"] for l in self.lignes if l["article"]["id"] == a["id"])
             dispo = self._dispo(a)
             if deja + q > dispo + 1e-9:
-                raise ValueError(f"Stock insuffisant : {fmt_qte(dispo)} {a['unite']} disponible(s) dans cet emplacement"
-                                 + (f", dont {fmt_qte(deja)} déjà dans ce bon." if deja else "."))
+                emplacement = self.depot.get().split(" — ", 1)[-1]
+                raise ValueError(f"Stock insuffisant pour « {a['designation']} {a['dimension']} » ({a['reference']}) : "
+                                 f"{fmt_qte(dispo)} {a['unite']} disponible(s) dans « {emplacement} »"
+                                 + (f", dont {fmt_qte(deja)} déjà dans ce bon." if deja else ".")
+                                 + "\n\nVérifiez l'article choisi (à droite) et l'emplacement, ou faites d'abord un transfert.")
         for l in self.lignes:
             if l["article"]["id"] == a["id"] and abs(l["prix"] - prix) < 1e-9:
                 l["quantite"] = round(l["quantite"] + q, 3)
@@ -1057,7 +1076,7 @@ class SaisieBon(tk.Toplevel):
         if not self.lignes:
             raise ValueError("Ajoutez au moins un article au bon.")
         lignes = [{"article_id": l["article"]["id"], "quantite": l["quantite"], "prix_unitaire": l["prix"]} for l in self.lignes]
-        fournisseur = self.fournisseur.valeur() if self.fournisseur is not None and str(self.fournisseur.cget("state")) != "disabled" else None
+        fournisseur = self.fournisseur.valeur() if self.fournisseur is not None and self._fourn_visible else None
         bid = self.base.creer_bon(self.genre, self.motif.valeur(), self.depot.valeur(), lignes, date=self.date.get(),
                                   depot_dest_id=self.depot_dest.valeur() if self.depot_dest else None, fournisseur_id=fournisseur,
                                   tiers=self.tiers.get(), reference_externe=self.piece.get(), note=self.note.get())
