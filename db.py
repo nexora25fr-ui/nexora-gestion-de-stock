@@ -150,7 +150,8 @@ CREATE TABLE IF NOT EXISTS bons (
 CREATE INDEX IF NOT EXISTS ix_bons_genre_date ON bons(genre, date);
 CREATE TABLE IF NOT EXISTS lignes_bon (
     id INTEGER PRIMARY KEY, bon_id INTEGER NOT NULL REFERENCES bons(id),
-    article_id INTEGER NOT NULL REFERENCES articles(id), quantite REAL NOT NULL, prix_unitaire REAL NOT NULL DEFAULT 0);
+    article_id INTEGER NOT NULL REFERENCES articles(id), quantite REAL NOT NULL, prix_unitaire REAL NOT NULL DEFAULT 0,
+    depot_id INTEGER REFERENCES depots(id));
 CREATE INDEX IF NOT EXISTS ix_lignes_bon ON lignes_bon(bon_id);
 CREATE TABLE IF NOT EXISTS mouvements (
     id INTEGER PRIMARY KEY, date TEXT NOT NULL, horodatage TEXT NOT NULL,
@@ -290,6 +291,8 @@ class Base:
             for table in CHAMPS_SCEAU:  # bases créées avant le sceau
                 if "sceau" not in {r["name"] for r in self._q(f"PRAGMA table_info({table})")}:
                     self.cx.execute(f"ALTER TABLE {table} ADD COLUMN sceau TEXT NOT NULL DEFAULT ''")
+            if "depot_id" not in {r["name"] for r in self._q("PRAGMA table_info(lignes_bon)")}:  # avant les bons multi-emplacements
+                self.cx.execute("ALTER TABLE lignes_bon ADD COLUMN depot_id INTEGER REFERENCES depots(id)")
             if nouvelle:
                 self._poser("logiciel", CODE_LOGICIEL)
                 self._poser("cree_le", maintenant())
@@ -1508,10 +1511,12 @@ class Base:
         self._sceller("mouvements", rowid)
 
     def _controler_lignes(self, genre, depot_id, lignes):
-        """Vérifie les lignes d'un bon ; retourne [(article, quantite, prix)] avec les quantités arrondies."""
+        """Vérifie les lignes d'un bon ; retourne [(article, quantite, prix, emplacement)] avec les quantités arrondies.
+        Entrées et sorties : chaque ligne peut avoir son propre emplacement (« depot_id » de la ligne), sinon celui du bon.
+        Le stock est contrôlé article par article ET emplacement par emplacement."""
         if not lignes:
             raise ValueError("Ajoutez au moins un article au bon.")
-        res, cumul = [], {}
+        res, cumul, verifies = [], {}, set()
         for l in lignes:
             a = self._un("""SELECT a.*, u.nom unite_nom, u.code unite, u.decimale FROM articles a JOIN unites u ON u.id=a.unite_id
                             WHERE a.id=?""", (l.get("article_id"),))
@@ -1530,19 +1535,22 @@ class Base:
             p = nombre_import(l.get("prix_unitaire"), 0) if genre == "entree" else 0
             if p < 0:
                 raise ValueError(f"Prix négatif pour « {a['designation']} ».")
-            res.append((a, q, p))
-            cumul[a["id"]] = cumul.get(a["id"], 0) + q
+            d = (l.get("depot_id") or depot_id) if genre in ("entree", "sortie") else depot_id
+            if d not in verifies:
+                self._depot_actif(d, "L'emplacement d'une ligne")
+                verifies.add(d)
+            res.append((a, q, p, d))
+            cumul[(a["id"], d)] = cumul.get((a["id"], d), 0) + q
         if genre in ("sortie", "transfert") and not self.stock_negatif_autorise():
             manques = []
-            for aid, q in cumul.items():
-                dispo = self._stock_depot(aid, depot_id)
+            for (aid, d), q in cumul.items():
+                dispo = self._stock_depot(aid, d)
                 if dispo + EPS < q:
                     a = next(x[0] for x in res if x[0]["id"] == aid)
-                    manques.append(f"• {a['reference']} {a['designation']} : demandé {fmt_qte(q)}, disponible {fmt_qte(dispo)} {a['unite']}")
+                    manques.append(f"• {a['reference']} {a['designation']} dans « {self.depot(d)['nom']} » : demandé {fmt_qte(q)}, "
+                                   f"disponible {fmt_qte(dispo)} {a['unite']}")
             if manques:
-                d = self.depot(depot_id)
-                raise ValueError(f"Stock insuffisant dans « {d['nom']} » :\n" + "\n".join(manques[:15]) +
-                                 ("\n…" if len(manques) > 15 else ""))
+                raise ValueError("Stock insuffisant :\n" + "\n".join(manques[:15]) + ("\n…" if len(manques) > 15 else ""))
         return res
 
     def _creer_bon_tx(self, genre, motif, depot_id, lignes, date, depot_dest_id=None, fournisseur_id=None, tiers="",
@@ -1559,18 +1567,18 @@ class Base:
                                   _texte(reference_externe, 60), _texte(note, 500), self._nom_utilisateur(), maintenant(),
                                   inventaire_id)).lastrowid
         valeur = 0.0
-        for a, q, p in controle:
+        for a, q, p, d in controle:
             if genre == "entree":
                 cout = p if p > 0 else a["cump"]
                 if motif in ("retour_client", "autre_entree") and p <= 0:
                     cout = a["cump"]
-                self._appliquer(a["id"], depot_id, q, cout, bon_id, date)
+                self._appliquer(a["id"], d, q, cout, bon_id, date)
                 if p > 0 and motif in ("achat", "stock_initial"):
                     self.cx.execute("UPDATE articles SET prix_achat=? WHERE id=?", (p, a["id"]))
                 prix_ligne = cout
             elif genre == "sortie":
                 cout = self._un("SELECT cump FROM articles WHERE id=?", (a["id"],))["cump"]
-                self._appliquer(a["id"], depot_id, -q, cout, bon_id, date)
+                self._appliquer(a["id"], d, -q, cout, bon_id, date)
                 prix_ligne = cout
             elif genre == "transfert":
                 cout = self._un("SELECT cump FROM articles WHERE id=?", (a["id"],))["cump"]
@@ -1581,8 +1589,8 @@ class Base:
                 cout = self._un("SELECT cump FROM articles WHERE id=?", (a["id"],))["cump"]
                 self._appliquer(a["id"], depot_id, q, cout, bon_id, date)
                 prix_ligne = cout
-            self.cx.execute("INSERT INTO lignes_bon(bon_id, article_id, quantite, prix_unitaire) VALUES (?,?,?,?)",
-                            (bon_id, a["id"], q, round(prix_ligne, 4)))
+            self.cx.execute("INSERT INTO lignes_bon(bon_id, article_id, quantite, prix_unitaire, depot_id) VALUES (?,?,?,?,?)",
+                            (bon_id, a["id"], q, round(prix_ligne, 4), d))
             valeur += q * prix_ligne
         self.cx.execute("UPDATE bons SET valeur=? WHERE id=?", (round(valeur, 2), bon_id))
         return bon_id
@@ -1590,8 +1598,8 @@ class Base:
     def creer_bon(self, genre, motif, depot_id, lignes, date=None, depot_dest_id=None, fournisseur_id=None, tiers="",
                   reference_externe="", note=""):
         """Enregistre un bon d'entrée, de sortie ou de transfert.
-        lignes : [{article_id, quantite, prix_unitaire (entrées seulement)}], quantités dans l'unité de l'article.
-        Retourne l'id du bon."""
+        lignes : [{article_id, quantite, prix_unitaire (entrées seulement), depot_id (facultatif : emplacement de la ligne,
+        entrées et sorties ; sinon celui du bon)}], quantités dans l'unité de l'article. Retourne l'id du bon."""
         if genre not in ("entree", "sortie", "transfert"):
             raise ValueError("Type de bon inconnu.")
         self._exiger(DROIT_GENRE[genre])
@@ -1674,15 +1682,17 @@ class Base:
             where.append("b.date<=?")
             args.append(fin)
         if depot_id:
-            where.append("(b.depot_id=? OR b.depot_dest_id=?)")
-            args += [depot_id, depot_id]
+            where.append("(b.depot_id=? OR b.depot_dest_id=? OR EXISTS (SELECT 1 FROM lignes_bon l WHERE l.bon_id=b.id AND l.depot_id=?))")
+            args += [depot_id, depot_id, depot_id]
         if not inclure_annules:
             where.append("b.annule=0")
         for mot in sans_accents(recherche).split():
             where.append("sa(b.numero||' '||b.tiers||' '||b.reference_externe||' '||b.note||' '||COALESCE(f.nom,'')) LIKE ? ESCAPE '\\'")
             args.append(_like(mot))
         sql = f"""SELECT b.*, d.nom depot, dd.nom depot_dest, f.nom fournisseur,
-                         (SELECT COUNT(*) FROM lignes_bon l WHERE l.bon_id=b.id) nb_lignes
+                         (SELECT COUNT(*) FROM lignes_bon l WHERE l.bon_id=b.id) nb_lignes,
+                         (SELECT GROUP_CONCAT(DISTINCT dl.nom) FROM lignes_bon l JOIN depots dl ON dl.id=COALESCE(l.depot_id, b.depot_id)
+                          WHERE l.bon_id=b.id) emplacements
                   FROM bons b JOIN depots d ON d.id=b.depot_id LEFT JOIN depots dd ON dd.id=b.depot_dest_id
                   LEFT JOIN fournisseurs f ON f.id=b.fournisseur_id
                   {'WHERE ' + ' AND '.join(where) if where else ''} ORDER BY b.date DESC, b.id DESC LIMIT ?"""
@@ -1710,14 +1720,22 @@ class Base:
         d["titre"] = TITRES_BON[d["genre"]]
         voir_prix = self.a_droit("prix.voir")
         d["lignes"] = []
-        for l in self._q("""SELECT l.*, a.reference, a.designation, a.dimension, a.marque, u.code unite
+        for l in self._q("""SELECT l.*, a.reference, a.designation, a.dimension, a.marque, u.code unite,
+                                   dl.id depot_ligne, dl.code depot_ligne_code, dl.nom depot_ligne_nom
                             FROM lignes_bon l JOIN articles a ON a.id=l.article_id JOIN unites u ON u.id=a.unite_id
-                            WHERE l.bon_id=? ORDER BY l.id""", (bon_id,)):
+                            JOIN depots dl ON dl.id=COALESCE(l.depot_id, ?)
+                            WHERE l.bon_id=? ORDER BY l.id""", (d["depot_id"], bon_id)):
             x = dict(l)
             x["montant"] = x["quantite"] * x["prix_unitaire"] if voir_prix else None
             if not voir_prix:
                 x["prix_unitaire"] = None
             d["lignes"].append(x)
+        emplacements = []
+        for x in d["lignes"]:
+            if x["depot_ligne_nom"] not in emplacements:
+                emplacements.append(x["depot_ligne_nom"])
+        d["emplacements"] = emplacements or [d["depot"]]
+        d["multi"] = len(emplacements) > 1
         if not voir_prix:
             d["valeur"] = None
         return d
@@ -1947,7 +1965,7 @@ class Base:
         if not inclure_annules:
             where.append("b.annule=0")
         if depot_id:
-            where.append("(b.depot_id=? OR b.depot_dest_id=?)")
+            where.append("(COALESCE(l.depot_id, b.depot_id)=? OR b.depot_dest_id=?)")
             args += [depot_id, depot_id]
         if genre:
             where.append("b.genre=?")
@@ -1961,7 +1979,7 @@ class Base:
                                     f.nom fournisseur, a.reference, a.designation, a.dimension, u.code unite, l.quantite,
                                     l.prix_unitaire, b.utilisateur
                              FROM lignes_bon l JOIN bons b ON b.id=l.bon_id JOIN articles a ON a.id=l.article_id
-                             JOIN unites u ON u.id=a.unite_id JOIN depots d ON d.id=b.depot_id
+                             JOIN unites u ON u.id=a.unite_id JOIN depots d ON d.id=COALESCE(l.depot_id, b.depot_id)
                              LEFT JOIN depots dd ON dd.id=b.depot_dest_id LEFT JOIN fournisseurs f ON f.id=b.fournisseur_id
                              WHERE {' AND '.join(where)} ORDER BY b.date, b.id, l.id""", args):
             d = dict(r)
@@ -1977,7 +1995,7 @@ class Base:
         self._exiger("rapports.voir")
         where, args = ["b.genre='sortie'", "b.annule=0", "b.date>=?", "b.date<=?"], [debut, fin]
         if depot_id:
-            where.append("b.depot_id=?")
+            where.append("COALESCE(l.depot_id, b.depot_id)=?")
             args.append(depot_id)
         if motif:
             where.append("b.motif=?")
@@ -2019,7 +2037,7 @@ class Base:
         res = []
         for a in self.liste_articles(depot_id=depot_id, filtre="en_stock"):
             r = self._un("""SELECT MAX(b.date) d FROM lignes_bon l JOIN bons b ON b.id=l.bon_id
-                            WHERE l.article_id=? AND b.genre='sortie' AND b.annule=0""" + (" AND b.depot_id=?" if depot_id else ""),
+                            WHERE l.article_id=? AND b.genre='sortie' AND b.annule=0""" + (" AND COALESCE(l.depot_id, b.depot_id)=?" if depot_id else ""),
                          (a["id"], depot_id) if depot_id else (a["id"],))
             derniere = r["d"] if r else None
             if derniere is None or derniere < limite:

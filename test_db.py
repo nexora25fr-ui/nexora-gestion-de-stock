@@ -172,6 +172,41 @@ class TestMouvements(unittest.TestCase):
         self.assertEqual(b.article(self.tube)["total"], 12)
         self.assertEqual(b.article(self.tube)["cump"], 4000)
 
+    def test_bon_de_sortie_pris_dans_plusieurs_emplacements(self):
+        b = self.b
+        m1, d1 = self.d["M1"], self.d["D1"]
+        pvc = b.ajouter_article("PVC DE 110", unite(b, "barre"), prix_achat=2350, stock_initial=1000, depot_initial=m1)
+        pression = b.ajouter_article("PRESSION DE 20", unite(b, "barre"), prix_achat=1000, stock_initial=800, depot_initial=d1)
+        # un seul bon pour le client, chaque ligne prise là où se trouve la marchandise
+        lignes = [{"article_id": pvc, "quantite": 30, "depot_id": m1}, {"article_id": pression, "quantite": 500, "depot_id": d1}]
+        bid = b.creer_bon("sortie", "vente", m1, lignes, tiers="ALEXE")
+        self.assertEqual(b.article(pvc)["total"], 970)
+        self.assertEqual({s["code"]: s["quantite"] for s in b.article(pression)["stocks"]}["D1"], 300)
+        bon = b.bon(bid)
+        self.assertTrue(bon["multi"])
+        self.assertEqual([l["depot_ligne_code"] for l in bon["lignes"]], ["M1", "D1"])
+        self.assertEqual(bon["emplacements"], ["Magasin 1", "Dépôt 1"])
+        self.assertEqual(bon["valeur"], 30 * 2350 + 500 * 1000)
+        # le stock est contrôlé emplacement par emplacement
+        with self.assertRaises(ValueError) as e:
+            b.creer_bon("sortie", "vente", m1, [{"article_id": pression, "quantite": 10, "depot_id": m1}])
+        self.assertIn("Magasin 1", str(e.exception))
+        # le bon apparaît dans la liste de chacun des emplacements, et les rapports donnent la bonne provenance
+        self.assertIn(bid, [x["id"] for x in b.liste_bons(depot_id=d1)])
+        self.assertEqual(sorted(x["emplacements"] for x in b.liste_bons("sortie"))[0], "Magasin 1,Dépôt 1")
+        mvts = b.rapport_mouvements("2000-01-01", "2100-01-01", depot_id=d1, genre="sortie")
+        self.assertEqual([(m["designation"], m["depot"]) for m in mvts], [("PRESSION DE 20", "Dépôt 1")])
+        self.assertEqual(b.rapport_sorties_par_article("2000-01-01", "2100-01-01", depot_id=d1)[0]["quantite"], 500)
+        # l'annulation remet chaque quantité dans son emplacement
+        b.annuler_bon(bid, "Erreur de client")
+        self.assertEqual({s["code"]: s["quantite"] for s in b.article(pression)["stocks"]}["D1"], 800)
+        self.assertEqual(b.article(pvc)["total"], 1000)
+        # une entrée peut aussi être rangée à plusieurs endroits
+        b.creer_bon("entree", "achat", m1, [{"article_id": pvc, "quantite": 50, "prix_unitaire": 2350, "depot_id": m1},
+                                            {"article_id": pvc, "quantite": 150, "prix_unitaire": 2350, "depot_id": d1}],
+                    fournisseur_id=self.f)
+        self.assertEqual({s["code"]: s["quantite"] for s in b.article(pvc)["stocks"]}["D1"], 150)
+
     def test_quantites_entieres_ou_decimales_selon_unite(self):
         b = self.b
         with self.assertRaises(ValueError):

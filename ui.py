@@ -9,6 +9,44 @@ from db import DroitRefuse, date_fr, date_iso, fmt_qte, sans_accents
 
 VERSION = "1.0.0"
 POLICE = theme.POLICE
+
+
+def installer_minuteries_sures():
+    """Corrige un défaut de tkinter. Quand une fenêtre est détruite, tkinter efface la commande de ses minuteries (after)
+    mais pas les minuteries elles-mêmes : si un autre élément reçoit ensuite le même nom de commande, la minuterie
+    l'appelle par erreur (« Erreur inattendue … missing 1 required positional argument »).
+    Ici, la commande vit jusqu'à l'échéance, et une minuterie dont la fenêtre n'existe plus ne fait rien."""
+    if getattr(tk.Misc.after, "_nexora", False):
+        return
+
+    def after(self, ms, func=None, *args):
+        if func is None:
+            self.tk.call("after", ms)
+            return None
+
+        def callit():
+            try:
+                try:
+                    vivant = bool(self.winfo_exists())
+                except tk.TclError:
+                    vivant = False
+                if vivant:
+                    func(*args)
+            finally:
+                try:
+                    self.tk.deletecommand(name)
+                except tk.TclError:
+                    pass
+
+        callit.__name__ = getattr(func, "__name__", type(func).__name__)
+        name = self._register(callit, needcleanup=0)
+        return self.tk.call("after", ms, name)
+
+    after._nexora = True
+    tk.Misc.after = after
+
+
+installer_minuteries_sures()
 ECHELLE = 1.0  # agrandissement de l'affichage (écran à 125 %, 150 %…) ; fixé au démarrage par app.py
 
 

@@ -101,8 +101,13 @@ def ouvrir(nom, html):
 def html_bon(bon, entreprise, devise="FCFA", utilisateur=""):
     voir_prix = bon.get("valeur") is not None
     genre = bon["genre"]
-    cadres = [f"<div class='cadre'><b>{'Départ' if genre == 'transfert' else 'Emplacement'}</b>"
-              f"{esc(bon['depot'])} ({esc(bon['depot_code'])})</div>"]
+    multi = bool(bon.get("multi")) and genre in ("entree", "sortie")
+    if multi:
+        cadres = [f"<div class='cadre'><b>{'Pris dans' if genre == 'sortie' else 'Rangé dans'}</b>"
+                  f"{esc(', '.join(bon['emplacements']))}</div>"]
+    else:
+        cadres = [f"<div class='cadre'><b>{'Départ' if genre == 'transfert' else 'Emplacement'}</b>"
+                  f"{esc(bon['lignes'][0]['depot_ligne_nom'] if bon.get('lignes') and genre != 'transfert' else bon['depot'])}</div>"]
     if genre == "transfert":
         cadres.append(f"<div class='cadre'><b>Arrivée</b>{esc(bon['depot_dest'] or '')} ({esc(bon['depot_dest_code'] or '')})</div>")
     if bon.get("fournisseur"):
@@ -112,7 +117,10 @@ def html_bon(bon, entreprise, devise="FCFA", utilisateur=""):
         cadres.append(f"<div class='cadre'><b>{'Client / chantier' if genre == 'sortie' else 'Provenance'}</b>{esc(bon['tiers'])}</div>")
     if bon.get("reference_externe"):
         cadres.append(f"<div class='cadre'><b>Pièce jointe (BL, facture…)</b>{esc(bon['reference_externe'])}</div>")
-    entetes = "<th>N°</th><th>Référence</th><th>Désignation</th><th class='d'>Quantité</th><th>Unité</th>"
+    entetes = "<th>N°</th><th>Référence</th><th>Désignation</th>"
+    if multi:
+        entetes += f"<th>{'Pris dans' if genre == 'sortie' else 'Rangé dans'}</th>"
+    entetes += "<th class='d'>Quantité</th><th>Unité</th>"
     if voir_prix:
         entetes += f"<th class='d'>{'Prix unitaire' if genre == 'entree' else 'Coût unitaire'}</th><th class='d'>Montant ({esc(devise)})</th>"
     lignes, total_q = [], 0
@@ -121,11 +129,14 @@ def html_bon(bon, entreprise, devise="FCFA", utilisateur=""):
         q = l["quantite"]
         total_q += q
         cl = " class='d rouge'" if q < 0 else " class='d'"
-        ligne = f"<tr><td>{i}</td><td>{esc(l['reference'])}</td><td>{des}</td><td{cl}>{fmt_qte(q)}</td><td>{esc(l['unite'])}</td>"
+        ligne = f"<tr><td>{i}</td><td>{esc(l['reference'])}</td><td>{des}</td>"
+        if multi:
+            ligne += f"<td><b>{esc(l['depot_ligne_nom'])}</b></td>"
+        ligne += f"<td{cl}>{fmt_qte(q)}</td><td>{esc(l['unite'])}</td>"
         if voir_prix:
             ligne += f"<td class='d'>{fmt(l['prix_unitaire'])}</td><td class='d'>{fmt(l['montant'])}</td>"
         lignes.append(ligne + "</tr>")
-    pied = f"<tfoot><tr><td colspan='3'>{len(bon['lignes'])} ligne(s)</td><td class='d'></td><td></td>"
+    pied = f"<tfoot><tr><td colspan='{4 if multi else 3}'>{len(bon['lignes'])} ligne(s)</td><td class='d'></td><td></td>"
     pied += f"<td></td><td class='d'>{fmt(bon['valeur'])}</td></tr></tfoot>" if voir_prix else "</tr></tfoot>"
     if genre == "transfert":
         signatures = ["Remis par (départ)", "Transporté par", "Reçu par (arrivée)"]

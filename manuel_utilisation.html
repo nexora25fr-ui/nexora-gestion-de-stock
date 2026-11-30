@@ -97,8 +97,9 @@ stock dans chaque emplacement et tout son historique.</p>
 <p>Menu <b>Entrées → Nouvelle entrée</b> (ou touche <kbd>F2</kbd>).</p>
 <ol>
 <li>Choisissez le <b>motif</b> : <i>Achat / réception fournisseur</i>, <i>Retour client</i>, <i>Stock initial</i>, <i>Autre entrée</i>.</li>
-<li>Choisissez le <b>magasin ou dépôt</b> qui reçoit, le <b>fournisseur</b> (obligatoire pour un achat) et le numéro du bon de
-livraison ou de la facture.</li>
+<li>Choisissez l'emplacement <b>« Rangé par défaut dans »</b>, le <b>fournisseur</b> (obligatoire pour un achat) et le numéro
+du bon de livraison ou de la facture. Une livraison peut être répartie : pour chaque article, la liste <b>« Rangé dans »</b>
+permet de choisir un autre magasin ou dépôt.</li>
 <li>Pour chaque article : tapez quelques lettres (ou scannez), <kbd>↓</kbd> puis <kbd>Entrée</kbd>, saisissez la quantité
 (et le prix d'achat), <kbd>Entrée</kbd>. La ligne s'ajoute au bon.</li>
 <li><b>Enregistrer le bon</b>, ou <b>Enregistrer et imprimer</b> pour le bon d'entrée signé (livreur / réceptionnaire).</li>
@@ -110,8 +111,12 @@ toujours juste, même quand les prix des fournisseurs changent.</div>
 <p>Menu <b>Sorties → Nouvelle sortie</b> (ou <kbd>F3</kbd>). Motifs : <i>Vente au comptoir</i>, <i>Livraison client / chantier</i>,
 <i>Casse</i>, <i>Perte / manquant</i>, <i>Usage interne</i>, <i>Retour au fournisseur</i>, <i>Autre sortie</i>.
 Indiquez le client ou le chantier : il apparaît sur le bon de sortie imprimé.</p>
-<p>Le logiciel <b>refuse une sortie plus grande que le stock</b> de l'emplacement choisi : la colonne <i>Disponible</i> vous montre
-ce qu'il y a. Si la marchandise est dans un autre emplacement, faites d'abord un transfert.</p>
+<p><b>Un seul bon pour plusieurs emplacements :</b> pour chaque article, la liste <b>« Pris dans »</b> montre son stock dans chaque
+magasin et dépôt (le logiciel propose l'emplacement par défaut s'il en a, sinon celui qui en a le plus). Un client peut ainsi
+recevoir sur le même bon des tuyaux du Magasin 1 et du ciment du Dépôt 1 : le bon imprimé indique la <b>provenance de chaque
+ligne</b>, et le stock est déduit au bon endroit.</p>
+<p>Le logiciel <b>refuse une sortie plus grande que le stock</b> de l'emplacement choisi pour la ligne : la colonne <i>Disponible</i>
+vous montre ce qu'il y a, et le message indique où l'article est disponible ailleurs.</p>
 
 <h2 id="transferts">5. Transférer entre magasins et dépôts</h2>
 <p>Menu <b>Transferts → Nouveau transfert</b> (ou <kbd>F4</kbd>). Choisissez le <b>départ</b> et l'<b>arrivée</b>, ajoutez les
