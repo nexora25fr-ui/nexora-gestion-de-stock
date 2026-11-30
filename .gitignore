@@ -17,3 +17,8 @@ dist/
 installateur/
 *.spec
 chemin_iscc.txt
+
+# Documents commerciaux CONFIDENTIELS : jamais dans le dépôt (gardés sur le PC de NEXORA)
+*CONFIDENTIEL*
+commercial/politique.py
+commercial/politique_prix_stock.html
