@@ -25,3 +25,6 @@ commercial/politique_prix_stock.html
 
 # Pages intermédiaires des manuels (refaites par documentation/fabriquer_manuels.py)
 documentation/_*.html
+
+# Manuel de procédure en PDF (confidentiel) : remis à NEXORA, pas mis dans le dépôt
+Manuel_procedure_NEXORA_Stock.pdf
