@@ -1566,12 +1566,15 @@ RAPPORTS = [
 def construire_rapport(base, cle, p):
     dev = base.devise()
     nom_depot = p.get("depot_lib") or "Tous les emplacements"
+    # un rapport filtré doit le DIRE : la famille choisie est rappelée en tête du rapport
+    famille = f"Famille : {p.get('famille_lib') or 'choisie'}" if p.get("famille") else "Toutes les familles"
     if cle == "etat":
         lignes = base.liste_articles(famille_id=p.get("famille"), depot_id=p.get("depot"), filtre="en_stock" if p.get("en_stock") else "")
         data = [[a["reference"], a["designation"], a["dimension"], a["famille"], a["unite"], a["quantite"], a["seuil"] or None,
                  a["cump"], a["valeur"], "Rupture" if a["statut"] == "rupture" else ("Alerte" if a["statut"] == "alerte" else "")] for a in lignes]
         total = sum(a["valeur"] or 0 for a in lignes)
-        return {"titre": "ÉTAT DU STOCK VALORISÉ", "sous_titre": f"{nom_depot} · au {datetime.date.today():%d/%m/%Y}",
+        return {"titre": "ÉTAT DU STOCK VALORISÉ", "sous_titre": f"{nom_depot} · {famille}"
+                + (" · articles en stock seulement" if p.get("en_stock") else "") + f" · au {datetime.date.today():%d/%m/%Y}",
                 "colonnes": [("Référence", "t"), ("Désignation", "t"), ("Dimension", "t"), ("Famille", "t"), ("Unité", "c"),
                              ("Quantité", "q"), ("Minimum", "q"), ("Coût moyen", "m"), (f"Valeur ({dev})", "m"), ("État", "c")],
                 "lignes": data, "totaux": [f"{len(data)} article(s)"] + [None] * 7 + [total, None], "paysage": True}
@@ -1582,14 +1585,25 @@ def construire_rapport(base, cle, p):
         data = [[a["reference"], f"{a['designation']} {a['dimension']}".strip(), a["unite"]] + [q or None for q in a["par_depot"]] +
                 [a["total"], a["valeur"]] for a in r["lignes"]]
         legende = " · ".join(f"{d['code']} = {d['nom']}" for d in r["depots"])
-        return {"titre": "STOCK PAR MAGASIN ET DÉPÔT", "sous_titre": f"au {datetime.date.today():%d/%m/%Y}", "colonnes": cols, "lignes": data,
+        # ce que contient chaque magasin et dépôt : nombre d'articles et valeur
+        resume = []
+        for i, d in enumerate(r["depots"]):
+            presents = [a for a in r["lignes"] if abs(a["par_depot"][i]) > 1e-9]
+            if base.a_droit("prix.voir"):
+                valeur = sum(max(a["par_depot"][i], 0) * (a["cump"] or 0) for a in presents)
+                resume.append((f"{d['code']} — {d['nom']} · {len(presents)} article(s)", f"{fmt(valeur)} {dev}"))
+            else:
+                resume.append((f"{d['code']} — {d['nom']}", f"{len(presents)} article(s)"))
+        return {"titre": "STOCK PAR MAGASIN ET DÉPÔT",
+                "sous_titre": f"{famille} · {len(r['depots'])} emplacement(s) · au {datetime.date.today():%d/%m/%Y}",
+                "colonnes": cols, "lignes": data, "resume": resume,
                 "totaux": [f"{len(data)} article(s)"] + [None] * (len(cols) - 2) + [sum(a["valeur"] or 0 for a in r["lignes"])],
                 "paysage": True, "note": legende}
     if cle == "date":
         d = date_iso(p["date"])
         lignes = base.stock_a_date(d, p.get("depot"), p.get("famille"))
         data = [[a["reference"], a["designation"], a["dimension"], a["unite"], a["quantite"], a["cump"], a["valeur"]] for a in lignes]
-        return {"titre": "STOCK À UNE DATE", "sous_titre": f"{nom_depot} · fin de journée du {date_fr(d)}",
+        return {"titre": "STOCK À UNE DATE", "sous_titre": f"{nom_depot} · {famille} · fin de journée du {date_fr(d)}",
                 "colonnes": [("Référence", "t"), ("Désignation", "t"), ("Dimension", "t"), ("Unité", "c"), ("Quantité", "q"),
                              ("Coût moyen actuel", "m"), (f"Valeur ({dev})", "m")],
                 "lignes": data, "totaux": [f"{len(data)} article(s)", None, None, None, None, None, sum(a["valeur"] or 0 for a in lignes)],
@@ -1731,6 +1745,8 @@ class EcranRapports(Ecran):
                 p[k] = self.w[k][1].valeur()
         if p.get("depot"):
             p["depot_lib"] = self.w["depot"][1].get()
+        if p.get("famille"):
+            p["famille_lib"] = self.w["famille"][1].get().strip()
         if "jours" in params:
             p["jours"] = self.v_jours.get()
         if "en_stock" in params:

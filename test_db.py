@@ -248,6 +248,23 @@ class TestMouvements(unittest.TestCase):
         self.assertEqual(len(b.bon(bid)["emplacements"]), 15)
         self.assertEqual(b.article(pvc)["total"], 5500 + 35 - 15)
 
+    def test_stock_par_magasin_et_depot_montre_tous_les_emplacements(self):
+        """Rapport croisé : un article qui n'est QU'au dépôt doit apparaître, avec sa quantité dans la colonne du dépôt."""
+        b = self.b
+        pvc = b.ajouter_article("PVC DE 110", unite(b, "barre"), prix_achat=3600, stock_initial=950, depot_initial=self.d["M1"])
+        fam = b.ajouter_famille("Tubes PVC pression")
+        pression = b.ajouter_article("PRESSION DE 20", unite(b, "barre"), famille_id=fam, prix_achat=1000, stock_initial=300,
+                                     depot_initial=self.d["D1"])
+        r = b.stock_par_emplacement()
+        codes = [d["code"] for d in r["depots"]]
+        self.assertEqual(len(codes), 10)
+        lignes = {a["designation"]: dict(zip(codes, a["par_depot"])) for a in r["lignes"]}
+        self.assertEqual(lignes["PVC DE 110"]["M1"], 950)
+        self.assertEqual(lignes["PRESSION DE 20"]["D1"], 300)
+        # filtré sur une famille : seulement ses articles (le rapport imprimé l'indique en tête)
+        self.assertEqual([a["id"] for a in b.stock_par_emplacement(famille_id=fam)["lignes"]], [pression])
+        self.assertNotIn(pvc, [a["id"] for a in b.stock_par_emplacement(famille_id=fam)["lignes"]])
+
     def test_stock_saisi_sans_prix_prend_le_cout_plus_tard(self):
         """PVC DE 100 créé avec 2000 barres sans prix d'achat (coût 0) : saisir le prix ensuite donne enfin un coût au stock."""
         b = self.b
