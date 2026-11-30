@@ -39,7 +39,8 @@ Il fait partie de la gamme NEXORA : même technologie, même habillage et même 
 | `emetteur_licences_stock.py`, `Licences_Stock.bat` | **Outil de l'éditeur**, à garder sur la clé USB |
 | `Construire_exe.bat`, `Fabriquer_installateur.bat`, `installateur.iss` | Fabrication du programme et de l'installateur |
 | `.github/workflows/installateur-windows.yml` | Fabrication automatique de l'installateur sur GitHub (onglet Actions) |
-| `manuel_utilisation.html` | Manuel du client (installé avec le logiciel) |
+| `manuel_utilisation.html`, `Manuel_utilisation_NEXORA_Stock.pdf` | Manuel du client (installé avec le logiciel) |
+| `documentation/` | Fabrication des manuels en PDF : `python fabriquer_manuels.py && node _pdf.js` |
 | `MANUEL_PROCEDURE.md` | **Confidentiel NEXORA** : fabrication, installation, licences, récupération d'accès |
 | `commercial/` | Catalogue de prix pour les clients (PDF). La politique de prix confidentielle n'est jamais mise dans le dépôt |
 

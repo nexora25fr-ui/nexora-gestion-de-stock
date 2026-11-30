@@ -37,10 +37,11 @@ Name: "bureau"; Description: "Créer une icône sur le Bureau"; GroupDescription
 [Files]
 Source: "dist\NEXORA-Stock\*"; DestDir: "{app}"; Flags: recursesubdirs ignoreversion
 Source: "manuel_utilisation.html"; DestDir: "{app}"; Flags: ignoreversion
+Source: "Manuel_utilisation_NEXORA_Stock.pdf"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]
 Name: "{autoprograms}\NEXORA Stock"; Filename: "{app}\NEXORA-Stock.exe"
-Name: "{autoprograms}\Manuel d'utilisation NEXORA Stock"; Filename: "{app}\manuel_utilisation.html"
+Name: "{autoprograms}\Manuel d'utilisation NEXORA Stock"; Filename: "{app}\Manuel_utilisation_NEXORA_Stock.pdf"
 Name: "{autodesktop}\NEXORA Stock"; Filename: "{app}\NEXORA-Stock.exe"; Tasks: bureau
 
 [Run]

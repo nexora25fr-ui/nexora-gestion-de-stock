@@ -22,3 +22,6 @@ chemin_iscc.txt
 *CONFIDENTIEL*
 commercial/politique.py
 commercial/politique_prix_stock.html
+
+# Pages intermédiaires des manuels (refaites par documentation/fabriquer_manuels.py)
+documentation/_*.html
