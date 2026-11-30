@@ -95,13 +95,28 @@ class TestArticles(unittest.TestCase):
         with self.assertRaises(ValueError):  # emplacement obligatoire
             b.ajouter_article("Tube galva", unite(b, "barre"), stock_initial=10)
 
+    def test_stock_de_depart_dans_la_modification_et_nom_du_colis(self):
+        b = self.b
+        d = b.liste_depots()[0]["id"]
+        aid = b.ajouter_article("PVC DE 110", unite(b, "barre"), prix_achat=2350)
+        with self.assertRaises(ValueError):  # 2000 tapé dans « Nom du colis » : refusé, avec la bonne case indiquée
+            b.modifier_article(aid, colis_nom="2000", colis_qte="2000")
+        b.modifier_article(aid, designation="PVC DE 110 pression", stock_initial="2 000", depot_initial=d)
+        self.assertEqual(b.article(aid)["total"], 2000)
+        with self.assertRaises(ValueError):  # ensuite : une Entrée (F2)
+            b.modifier_article(aid, stock_initial=10, depot_initial=d)
+
     def test_unite_figee_apres_mouvement_et_suppression(self):
         b = self.b
         aid = b.ajouter_article("Ciment CPJ 35", unite(b, "sac"), prix_achat=4800)
         d = b.liste_depots()[5]["id"]
         b.creer_bon("entree", "stock_initial", d, [{"article_id": aid, "quantite": 10}])
-        with self.assertRaises(ValueError):
-            b.modifier_article(aid, unite_id=unite(b, "t"))
+        b.modifier_article(aid, unite_id=unite(b, "pce"))  # erreur d'unité corrigée après coup : les quantités restent
+        self.assertEqual((b.article(aid)["unite"], b.article(aid)["total"]), ("pce", 10))
+        self.assertIn("unité corrigée : sac → pce", b.liste_journal()[0]["detail"])
+        sable = b.ajouter_article("Sable", unite(b, "m3"), stock_initial="2,5", depot_initial=d)
+        with self.assertRaises(ValueError):  # 2,5 « barres » n'a pas de sens
+            b.modifier_article(sable, unite_id=unite(b, "barre"))
         with self.assertRaises(ValueError):
             b.supprimer_article(aid)
         with self.assertRaises(ValueError):

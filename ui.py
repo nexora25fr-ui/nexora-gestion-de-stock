@@ -54,6 +54,21 @@ def centrer(fenetre, parent=None, largeur=None, hauteur=None):
     fenetre.geometry(f"{w}x{h}+{x}+{y}")
 
 
+def elargir_liste(combo, libelles):
+    """La liste qui se déroule est aussi large que son texte le plus long (même si le champ, lui, est plus étroit)."""
+    import tkinter.font as tkfont
+    try:
+        police = tkfont.Font(family=POLICE, size=10)
+        besoin = max((police.measure(str(l)) for l in libelles), default=0) + px(34)
+        extra = besoin - combo.winfo_reqwidth()
+    except tk.TclError:
+        return
+    if extra > 0:
+        nom = f"Liste{extra}.TCombobox"
+        ttk.Style(combo).configure(nom, postoffset=(0, 0, extra, 0))
+        combo.configure(style=nom)
+
+
 def nombre_ou_vide(valeur):
     """Pour l'affichage d'une cellule : None -> '', nombre -> formaté."""
     return "" if valeur is None else valeur
@@ -236,6 +251,7 @@ class Formulaire(tk.Toplevel):
                 paires = list(options or [])
                 self.choix[cle] = paires
                 w = ttk.Combobox(zone, textvariable=var, values=[l for _v, l in paires], state="readonly", width=largeur - 2)
+                elargir_liste(w, [l for _v, l in paires])
                 for val, lib in paires:
                     if val == v or (v is None and val in (None, "", 0)):
                         var.set(lib)

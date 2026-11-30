@@ -1123,6 +1123,9 @@ class Base:
                 a[cle] = v
         if a.get("colis_qte") and not unite["decimale"] and a["colis_qte"] != int(a["colis_qte"]):
             raise ValueError(f"Le conditionnement doit être un nombre entier de « {unite['nom']} ».")
+        if a.get("colis_nom") and re.fullmatch(r"[\d\s.,]+", a["colis_nom"]):
+            raise ValueError("« Nom du colis » attend un mot (carton, paquet, palette…), pas un nombre. Pour indiquer la quantité en "
+                             "stock, utilisez « Quantité en stock aujourd'hui » (ou une Entrée, F2).")
         if a.get("colis_qte") and not a.get("colis_nom"):
             a["colis_nom"] = "Colis"
         if not a.get("colis_qte"):
@@ -1173,19 +1176,43 @@ class Base:
             self._journal("Article créé", detail)
         return aid
 
-    def modifier_article(self, article_id, **champs):
+    def article_a_des_mouvements(self, article_id):
+        return bool(self._un("SELECT 1 FROM mouvements WHERE article_id=? LIMIT 1", (article_id,)))
+
+    def modifier_article(self, article_id, stock_initial=0, depot_initial=None, **champs):
+        """Modifie la fiche. L'unité peut être corrigée (pièce → barre…) : les quantités restent les mêmes, seul leur nom change ;
+        refusé seulement vers une unité entière s'il existe des quantités à virgule. stock_initial : comme à la création,
+        possible tant que l'article n'a aucun mouvement de stock."""
         self._exiger("articles.ecrire")
         ex = self._un("SELECT * FROM articles WHERE id=?", (article_id,))
         if not ex:
             raise ValueError("Article introuvable.")
         ex = dict(ex)
+        stock_initial = round(nombre_import(stock_initial, 0), 3)
+        if stock_initial < 0:
+            raise ValueError("Le stock de départ ne peut pas être négatif.")
+        if stock_initial > 0:
+            if self.article_a_des_mouvements(article_id):
+                raise ValueError("Cet article a déjà du stock enregistré : pour en ajouter, faites une Entrée (F2).")
+            self._exiger("entrees.saisir")
+            if not depot_initial:
+                raise ValueError("Choisissez le magasin ou dépôt où se trouve le stock de départ.")
+            self._depot_actif(depot_initial, "L'emplacement du stock de départ")
         if any(k in champs for k in ("prix_achat", "prix_vente")):
             if not self.a_droit("prix.ecrire") and any(
                     abs(nombre_import(champs[k], 0) - ex[k]) > EPS for k in ("prix_achat", "prix_vente") if k in champs):
                 raise DroitRefuse("Votre rôle ne permet pas de modifier les prix.")
-        if "unite_id" in champs and champs["unite_id"] != ex["unite_id"]:
-            if self._un("SELECT 1 FROM mouvements WHERE article_id=? LIMIT 1", (article_id,)):
-                raise ValueError("L'unité ne peut plus changer : cet article a déjà des mouvements de stock.")
+        changement_unite = ""
+        if champs.get("unite_id") and champs["unite_id"] != ex["unite_id"]:
+            ancienne, nouvelle = self._unite(ex["unite_id"]), self._unite(champs["unite_id"])
+            if not nouvelle["decimale"]:
+                frac = self._un("""SELECT (SELECT COUNT(*) FROM mouvements WHERE article_id=? AND ABS(quantite - ROUND(quantite)) > 1e-9)
+                                        + (SELECT COUNT(*) FROM stocks WHERE article_id=? AND ABS(quantite - ROUND(quantite)) > 1e-9) n""",
+                                (article_id, article_id))["n"]
+                if frac:
+                    raise ValueError(f"Impossible de passer à « {nouvelle['nom']} » : cet article a des quantités à virgule, "
+                                     "que cette unité n'accepte pas.")
+            changement_unite = f" — unité corrigée : {ancienne['code']} → {nouvelle['code']}"
         a = self._valider_article(champs, ex)
         if not a.get("reference"):
             raise ValueError("La référence est obligatoire.")
@@ -1197,7 +1224,13 @@ class Base:
                 "code_barres", "seuil", "prix_achat", "cump", "prix_vente", "fournisseur_id", "note"]
         with self.cx:
             self.cx.execute(f"UPDATE articles SET {','.join(c + '=?' for c in cols)} WHERE id=?", [a.get(c) for c in cols] + [article_id])
-            self._journal("Article modifié", f"{a['reference']} — {a['designation']}")
+            detail = f"{a['reference']} — {a['designation']}{changement_unite}"
+            if stock_initial > 0:
+                bon = self._creer_bon_tx("entree", "stock_initial", depot_initial,
+                                         [{"article_id": article_id, "quantite": stock_initial, "prix_unitaire": a.get("prix_achat", 0)}],
+                                         aujourdhui(), note="Stock de départ saisi dans la fiche de l'article")
+                detail += f" — stock de départ {fmt_qte(stock_initial)} ({self._un('SELECT numero FROM bons WHERE id=?', (bon,))['numero']})"
+            self._journal("Article modifié", detail)
 
     def activer_article(self, article_id, actif):
         self._exiger("articles.ecrire")

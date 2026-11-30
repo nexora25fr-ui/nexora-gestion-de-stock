@@ -13,8 +13,8 @@ import droits
 import tableur
 import theme
 from db import GENRES, GENRES_DEPOT, MOTIFS, date_fr, date_iso, fmt, fmt_qte, nombre_import
-from ui import (SelecteurArticle, Tableau, action, carte_kpi, centrer, debut_mois, demander, lire_periode, message_copiable,
-                periode_defaut, px, titre_ecran)
+from ui import (SelecteurArticle, Tableau, action, carte_kpi, centrer, debut_mois, demander, elargir_liste, lire_periode,
+                message_copiable, periode_defaut, px, titre_ecran)
 
 VERSION = "1.0.0"
 TOUS = "— Tous —"
@@ -50,7 +50,7 @@ def choix_depots(base, avec_tous=False, actifs=True):
 
 
 def choix_familles(base, vide="— Aucune —"):
-    return [(None, vide)] + [(f["id"], ("      " if f["parent_id"] else "") + f["chemin"]) for f in base.liste_familles()]
+    return [(None, vide)] + [(f["id"], ("   " if f["parent_id"] else "") + f["chemin"]) for f in base.liste_familles()]
 
 
 def choix_fournisseurs(base, vide="— Aucun —"):
@@ -70,6 +70,7 @@ class Choix(ttk.Combobox):
     def definir(self, paires, valeur=None):
         self.paires = list(paires)
         self.configure(values=[l for _v, l in self.paires])
+        elargir_liste(self, [l for _v, l in self.paires])
         if self.paires:
             lib = next((l for v, l in self.paires if v == valeur), self.paires[0][1])
             self.var.set(lib)
@@ -297,8 +298,10 @@ class EcranArticles(Ecran):
         champs += [("seuil", "Stock minimum (alerte)", "nombre"),
                    ("fournisseur_id", "Fournisseur habituel", "choix", choix_fournisseurs(self.base))]
         champs.append(("col2", "", "colonne"))
-        if a is None and self.base.a_droit("entrees.saisir"):
-            champs += [("info", "STOCK DE DÉPART — la quantité que vous avez déjà (facultatif)", "info"),
+        sans_stock = a is None or not self.base.article_a_des_mouvements(a["id"])
+        if sans_stock and self.base.a_droit("entrees.saisir"):
+            champs += [("info", "STOCK DE DÉPART — la quantité que vous avez déjà (facultatif)" if a is None else
+                        "STOCK DE DÉPART — cet article n'a encore aucun stock : indiquez la quantité que vous avez déjà", "info"),
                        ("stock_initial", "Quantité en stock aujourd'hui", "nombre"),
                        ("depot_initial", "Elle se trouve dans", "choix", choix_depots(self.base))]
         elif a is not None:
@@ -321,7 +324,7 @@ class EcranArticles(Ecran):
         def valider(v):
             return self.base.ajouter_article(**v)
 
-        aid = demander(self, "Nouvel article", self._champs(), valeurs, valider, largeur=28)
+        aid = demander(self, "Nouvel article", self._champs(), valeurs, valider, largeur=32)
         if aid:
             self.actualiser()
             self.tableau.selectionner(aid)
@@ -341,7 +344,9 @@ class EcranArticles(Ecran):
             self.base.modifier_article(aid, **v)
             return aid
 
-        if demander(self, f"Modifier « {a['designation']} »", self._champs(a), valeurs, valider, largeur=28):
+        depots = self.base.liste_depots()
+        valeurs["depot_initial"] = self.depot.valeur() or (depots[0]["id"] if depots else None)
+        if demander(self, f"Modifier « {a['designation']} »", self._champs(a), valeurs, valider, largeur=32):
             self.actualiser()
 
     @action
