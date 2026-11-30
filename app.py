@@ -383,7 +383,7 @@ class Application(tk.Tk):
             return
         e = self.base.etat_licence()
         if e["mode"] == "licence":
-            self.lbl_licence.config(text=f"Licence : {e['client']}", foreground=theme.BLEU)
+            self.lbl_licence.config(text=f"Licence {e['offre_nom']} : {e['client']}", foreground=theme.BLEU)
         elif e["mode"] == "essai":
             self.lbl_licence.config(text=e["message"], foreground="#a65e00")
         elif e["mode"] == "expire":

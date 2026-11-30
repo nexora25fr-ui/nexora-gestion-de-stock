@@ -310,13 +310,37 @@ class Base:
         return self.licence.etat()
 
     def activer_licence(self, cle):
-        """Active la licence achetée (clé liée au code de CE PC)."""
+        """Active la licence achetée (clé liée au code de CE PC). Refusée si l'offre compte moins d'emplacements que ceux déjà
+        utilisés (le client doit alors recevoir l'offre qui convient)."""
         if self.licence is None:
             raise ValueError("Ce mode de fonctionnement n'utilise pas de licence.")
+        info = licence_module.lire_cle(cle, self.licence.octets_pc, self.licence.publique)  # ValueError si invalide
+        actifs = self._nb_emplacements_actifs()
+        if actifs > info["emplacements"]:
+            raise ValueError(f"Cette licence {info['offre_nom']} couvre {info['emplacements']} emplacements, mais {actifs} magasins et "
+                             f"dépôts sont utilisés. Demandez à NEXORA une licence pour {actifs} emplacements (offre "
+                             f"{'Pro' if actifs <= 5 else 'Multi-sites'}).")
         etat = self.licence.activer(cle)
         with self.cx:
             self._journal("Licence activée", etat["client"])
         return etat
+
+    def limite_emplacements(self):
+        """Nombre de magasins et dépôts permis par la licence (None : pas de limite, pendant l'essai ou sans licence)."""
+        if self.licence is None:
+            return None
+        e = self.licence.etat()
+        return e.get("emplacements") if e["mode"] == "licence" else None
+
+    def _nb_emplacements_actifs(self):
+        return self._un("SELECT COUNT(*) c FROM depots WHERE actif=1")["c"]
+
+    def _verifier_limite_emplacements(self, en_plus=1):
+        limite = self.limite_emplacements()
+        if limite is not None and self._nb_emplacements_actifs() + en_plus > limite:
+            e = self.licence.etat()
+            raise ValueError(f"Votre licence {e['offre_nom']} permet {limite} magasins et dépôts actifs. Pour en ajouter, passez à "
+                             "l'offre supérieure : contactez NEXORA (vous ne payez que la différence).")
 
     def lecture_seule(self):
         """Vrai quand l'essai est terminé sans licence : consultation, impression, export et sauvegarde seulement."""
@@ -586,6 +610,7 @@ class Base:
                 self._poser("activite", activite.strip())
             existants = self._un("SELECT COUNT(*) c FROM depots")["c"]
             if not existants:
+                self._verifier_limite_emplacements(nb_magasins + nb_depots)
                 for i in range(1, nb_magasins + 1):
                     self.cx.execute("INSERT INTO depots(code, nom, genre) VALUES (?,?, 'magasin')", (f"M{i}", f"Magasin {i}"))
                 for i in range(1, nb_depots + 1):
@@ -636,6 +661,7 @@ class Base:
         if genre not in GENRES_DEPOT:
             raise ValueError("Choisissez « Magasin » ou « Dépôt ».")
         code = code or self._code_depot_libre(genre)
+        self._verifier_limite_emplacements()
         try:
             with self.cx:
                 did = self.cx.execute("INSERT INTO depots(code, nom, genre, adresse, responsable, telephone) VALUES (?,?,?,?,?,?)",
@@ -670,6 +696,8 @@ class Base:
                 raise ValueError(f"« {d['nom']} » contient encore {reste} article(s) en stock : transférez-les avant de le désactiver.")
             if self._un("SELECT 1 FROM inventaires WHERE depot_id=? AND statut='en_cours'", (depot_id,)):
                 raise ValueError("Un inventaire est en cours sur cet emplacement.")
+        elif not d["actif"]:
+            self._verifier_limite_emplacements()
         with self.cx:
             self.cx.execute("UPDATE depots SET actif=? WHERE id=?", (int(bool(actif)), depot_id))
             self._journal("Emplacement " + ("réactivé" if actif else "désactivé"), d["nom"])

@@ -5,7 +5,8 @@ Ne jamais copier cet outil ni la clé privée chez un client, sur Internet ou da
 
 Utilisation (fenêtre de commande ouverte dans le dossier de la clé USB) :
     python emetteur_licences_stock.py                                   -> menu
-    python emetteur_licences_stock.py licence "Nom du client" 3F2A-91BC-07D4-EE10
+    python emetteur_licences_stock.py licence "Nom du client" 3F2A-91BC-07D4-EE10 M 12
+        (offre : B = Boutique 2 emplacements, P = Pro 5, M = Multi-sites 12 ou plus)
     python emetteur_licences_stock.py reset 3F2A-91BC-07D4-EE10
 
 Les licences émises sont notées dans licences_emises_stock.csv, les codes de réinitialisation dans resets_emis_stock.csv
@@ -78,17 +79,19 @@ def _noter(fichier, entetes, ligne):
         w.writerow(ligne)
 
 
-def emettre_licence(secret, client, code_pc, publique=None, noter=True):
+def emettre_licence(secret, client, code_pc, offre="M", emplacements=None, publique=None, noter=True):
     client = (client or "").strip()
     if not client:
         raise ValueError("Le nom du client est obligatoire.")
+    offre, emplacements = licence.verifier_offre(offre, emplacements)
     octets = licence.octets_depuis_code(code_pc)
-    cle = licence.fabriquer_cle(secret, octets, client)
+    cle = licence.fabriquer_cle(secret, octets, client, offre, emplacements)
     info = licence.lire_cle(cle, octets, publique if publique is not None else ed25519.cle_publique(secret))  # contrôle immédiat
-    assert info["client"] == client.encode("utf-8")[:60].decode("utf-8", "ignore")
+    assert info["client"] == client.encode("utf-8")[:60].decode("utf-8", "ignore") and info["emplacements"] == emplacements
     if noter:
-        _noter("licences_emises_stock.csv", ["Date", "Client", "Code PC", "Clé de licence NEXORA Stock"],
-               [datetime.datetime.now().strftime("%d/%m/%Y %H:%M"), client, licence.code_machine_depuis_octets(octets), cle])
+        _noter("licences_emises_stock.csv", ["Date", "Client", "Code PC", "Offre", "Emplacements", "Clé de licence NEXORA Stock"],
+               [datetime.datetime.now().strftime("%d/%m/%Y %H:%M"), client, licence.code_machine_depuis_octets(octets),
+                info["offre_nom"], emplacements, cle])
     return cle
 
 
@@ -117,7 +120,13 @@ def menu():
             if choix == "1":
                 client = input("Nom du client (tel qu'il apparaîtra dans le logiciel) : ")
                 code = input("Code du PC communiqué par le client (ex. 3F2A-91BC-07D4-EE10) : ")
-                cle = emettre_licence(secret, client, code)
+                print("Offre :  B = Boutique (2 emplacements)   P = Pro (5)   M = Multi-sites (12 ou plus)")
+                offre = input("Offre achetée (B, P ou M) : ").strip().upper()[:1]
+                emplacements = None
+                if offre == "M":
+                    saisie = input("Nombre d'emplacements (12 compris ; Entrée = 12) : ").strip()
+                    emplacements = int(saisie) if saisie else 12
+                cle = emettre_licence(secret, client, code, offre, emplacements)
                 print("\nCLÉ DE LICENCE À ENVOYER AU CLIENT :\n\n    " + cle + "\n\n(notée dans licences_emises_stock.csv)\n")
             elif choix == "2":
                 code = input("Code du PC communiqué par le client : ")
@@ -131,8 +140,8 @@ def menu():
 
 
 def main(argv):
-    if len(argv) >= 4 and argv[1] == "licence":
-        print(emettre_licence(lire_cle_privee(trouver_cle_privee()), argv[2], argv[3]))
+    if len(argv) >= 5 and argv[1] == "licence":
+        print(emettre_licence(lire_cle_privee(trouver_cle_privee()), argv[2], argv[3], argv[4], int(argv[5]) if len(argv) > 5 else None))
     elif len(argv) >= 3 and argv[1] == "reset":
         print(emettre_reset(lire_cle_privee(trouver_cle_privee()), argv[2]))
     else:

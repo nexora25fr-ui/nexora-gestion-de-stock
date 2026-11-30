@@ -92,12 +92,53 @@ class TestLicenceStock(unittest.TestCase):
             b.reinitialiser_par_code_editeur(code, "patron", "encore1")
         b.fermer()
 
+    def test_offres_et_limite_des_emplacements(self):
+        lic = self.lic()
+        b = db.Base(":memory:", licence=lic)
+        b.configuration_initiale("Test", 2, 1)  # 3 emplacements pendant l'essai : pas de limite
+        self.assertIsNone(b.limite_emplacements())
+        boutique = emetteur.emettre_licence(self.secret, "Client", lic.code, "B", noter=False)
+        with self.assertRaises(ValueError) as e:  # 3 emplacements utilisés > 2 de l'offre Boutique
+            b.activer_licence(boutique)
+        self.assertIn("Boutique", str(e.exception))
+        pro = emetteur.emettre_licence(self.secret, "Client", lic.code, "P", noter=False)
+        etat = b.activer_licence(pro)
+        self.assertEqual((etat["offre_nom"], etat["emplacements"]), ("Pro", 5))
+        self.assertEqual(b.limite_emplacements(), 5)
+        b.ajouter_depot("Magasin 3", "magasin")
+        b.ajouter_depot("Dépôt 2", "depot")
+        with self.assertRaises(ValueError) as e:  # 6e emplacement refusé
+            b.ajouter_depot("Magasin 4", "magasin")
+        self.assertIn("offre supérieure", str(e.exception))
+        d = b.liste_depots()[-1]["id"]
+        b.activer_depot(d, False)
+        b.ajouter_depot("Magasin 4", "magasin")
+        with self.assertRaises(ValueError):  # réactiver dépasserait la limite
+            b.activer_depot(d, True)
+        multi = emetteur.emettre_licence(self.secret, "Client", lic.code, "M", 14, noter=False)
+        self.assertEqual(b.activer_licence(multi)["emplacements"], 14)
+        b.activer_depot(d, True)
+        b.fermer()
+
+    def test_offres_invalides_et_anciennes_cles(self):
+        for offre, nb in (("X", None), ("P", 6), ("B", 3), ("M", 11), ("M", 51)):
+            with self.assertRaises(ValueError):
+                licence.verifier_offre(offre, nb)
+        lic = self.lic()
+        # une clé NS1 (premiers essais de l'éditeur, sans offre) reste valable, tous emplacements
+        import base64
+        nom = "Ancien".encode()
+        charge = b"NS1" + lic.octets_pc + (20000).to_bytes(3, "big") + bytes([len(nom)]) + nom
+        brut = charge + ed25519.signer(self.secret, charge)
+        ancienne = base64.b32encode(brut).decode().rstrip("=")
+        self.assertEqual(lic.activer(ancienne)["emplacements"], licence.EMPLACEMENTS_MAX)
+
     def test_separation_avec_la_gestion_commerciale(self):
         noms = [getattr(s, "chemin", getattr(s, "CLE", "")) for s in licence.stockages_par_defaut(self.dossier)]
         self.assertTrue(any(n.endswith("nexora_stock_essai.dat") for n in noms))
         self.assertFalse(any(n.endswith(os.sep + "nexora_essai.dat") or n.endswith(os.sep + "essai.dat") for n in noms))
         self.assertEqual(licence.StockageRegistre.CLE, r"Software\NEXORA\Stock")
-        self.assertEqual(licence.MAGIE, b"NS1")
+        self.assertEqual(licence.MAGIE, b"NS2")
         self.assertEqual(licence.CLE_PUBLIQUE_HEX, "3c65106232522cb4309ffac35a5cf39dee0c59d9b54cb418a69c4679ada460ed")
 
 

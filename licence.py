@@ -36,7 +36,11 @@ except ImportError:
     _CLE_FICHIER = ""
 # La clé embarquée fait foi. Le fichier ne sert que si aucune clé n'est embarquée (cas d'un futur renouvellement non reporté).
 CLE_PUBLIQUE_HEX = CLE_PUBLIQUE_EMBARQUEE or _CLE_FICHIER
-MAGIE = b"NS1"  # licences NEXORA Stock (la Gestion commerciale utilise b"NX1")
+MAGIE = b"NS2"  # licences NEXORA Stock avec l'offre (la Gestion commerciale utilise b"NX1")
+MAGIE_SANS_OFFRE = b"NS1"  # toutes premières clés de test, sans offre : acceptées, tous les emplacements
+# Offres : code -> (nom, nombre d'emplacements compris). Multi-sites peut en compter davantage (emplacements supplémentaires).
+OFFRES = {"B": ("Boutique", 2), "P": ("Pro", 5), "M": ("Multi-sites", 12)}
+EMPLACEMENTS_MAX = 50
 TOLERANCE_HORLOGE = 3600  # secondes : décalage d'horloge toléré (heure d'été, synchronisation)
 
 LECTURE_SEULE = {"sauvegarde.faire"}  # après l'essai on peut encore sauvegarder ses données
@@ -88,11 +92,27 @@ def code_machine_depuis_octets(octets_pc):
 
 
 # ---------------------------------------------------------------- clés de licence
-def fabriquer_cle(secret, octets_pc, client, jour=None):
-    """(Outil éditeur) Retourne la clé de licence signée pour ce PC."""
+def verifier_offre(offre, emplacements=None):
+    """Contrôle une offre et son nombre d'emplacements ; retourne (offre, emplacements)."""
+    offre = (offre or "").strip().upper()[:1]
+    if offre not in OFFRES:
+        raise ValueError("Offre inconnue : B (Boutique), P (Pro) ou M (Multi-sites).")
+    defaut = OFFRES[offre][1]
+    emplacements = int(emplacements or defaut)
+    if offre == "M":
+        if not defaut <= emplacements <= EMPLACEMENTS_MAX:
+            raise ValueError(f"Multi-sites : de {defaut} à {EMPLACEMENTS_MAX} emplacements.")
+    elif emplacements != defaut:
+        raise ValueError(f"L'offre {OFFRES[offre][0]} comprend {defaut} emplacements (au-delà : offre supérieure).")
+    return offre, emplacements
+
+
+def fabriquer_cle(secret, octets_pc, client, offre="M", emplacements=None, jour=None):
+    """(Outil éditeur) Retourne la clé de licence signée pour ce PC, avec l'offre et le nombre d'emplacements."""
+    offre, emplacements = verifier_offre(offre, emplacements)
     nom = client.strip().encode("utf-8")[:60]
     jour = int(time.time() // 86400) if jour is None else jour
-    charge = MAGIE + octets_pc + jour.to_bytes(3, "big") + bytes([len(nom)]) + nom
+    charge = MAGIE + octets_pc + jour.to_bytes(3, "big") + offre.encode("ascii") + bytes([emplacements, len(nom)]) + nom
     brut = charge + ed25519.signer(secret, charge)
     texte = base64.b32encode(brut).decode("ascii").rstrip("=")
     return "-".join(texte[i:i + 6] for i in range(0, len(texte), 6))
@@ -132,7 +152,7 @@ def lire_reset(code, octets_pc, publique=None):
 
 
 def lire_cle(cle, octets_pc, publique=None):
-    """Vérifie la clé ; retourne {'client', 'jour'} ou lève ValueError avec un message clair."""
+    """Vérifie la clé ; retourne {'client', 'jour', 'offre', 'offre_nom', 'emplacements'} ou lève ValueError (message clair)."""
     publique = publique if publique is not None else (bytes.fromhex(CLE_PUBLIQUE_HEX) if CLE_PUBLIQUE_HEX else b"")
     if not publique:
         raise ValueError("Ce logiciel n'est pas encore configuré pour les licences (clé de l'éditeur absente).")
@@ -144,17 +164,26 @@ def lire_cle(cle, octets_pc, publique=None):
     if brut.startswith(b"NX1"):
         raise ValueError("Cette clé est une licence de NEXORA Gestion commerciale : elle n'active pas NEXORA Stock. "
                          "Demandez à NEXORA une licence NEXORA Stock pour ce PC.")
-    if len(brut) < 3 + 8 + 3 + 1 + 64 or not brut.startswith(MAGIE):
+    if len(brut) < 3 + 8 + 3 + 1 + 64 or not (brut.startswith(MAGIE) or brut.startswith(MAGIE_SANS_OFFRE)):
         raise ValueError("Clé de licence invalide.")
     charge, signature = brut[:-64], brut[-64:]
     if not ed25519.verifier(publique, charge, signature):
         raise ValueError("Clé de licence invalide (signature non reconnue).")
-    n = charge[14]
-    if len(charge) != 15 + n:
+    if charge.startswith(MAGIE):  # NS2 : offre (1 octet) + emplacements (1 octet) + longueur du nom + nom
+        if len(charge) < 17:
+            raise ValueError("Clé de licence invalide.")
+        offre, emplacements, n, debut_nom = chr(charge[14]), charge[15], charge[16], 17
+        if offre not in OFFRES or not 1 <= emplacements <= EMPLACEMENTS_MAX:
+            raise ValueError("Clé de licence invalide.")
+        offre_nom = OFFRES[offre][0]
+    else:  # NS1 : clé sans offre (essais de l'éditeur) : tous les emplacements
+        offre, offre_nom, emplacements, n, debut_nom = "M", "Multi-sites", EMPLACEMENTS_MAX, charge[14], 15
+    if len(charge) != debut_nom + n:
         raise ValueError("Clé de licence invalide.")
     if charge[3:11] != octets_pc:
         raise ValueError("Cette licence a été établie pour un autre PC. Pour changer de PC, contactez NEXORA.")
-    return {"client": charge[15:15 + n].decode("utf-8", "replace"), "jour": int.from_bytes(charge[11:14], "big")}
+    return {"client": charge[debut_nom:debut_nom + n].decode("utf-8", "replace"), "jour": int.from_bytes(charge[11:14], "big"),
+            "offre": offre, "offre_nom": offre_nom, "emplacements": emplacements}
 
 
 # ---------------------------------------------------------------- stockage redondant
@@ -302,8 +331,10 @@ class Licence:
         self._cache, self._cache_a = self._calculer(t), t
         return self._cache
 
-    def _etat(self, mode, message, jours=None, client="", raison=""):
-        return {"mode": mode, "jours": jours, "client": client, "raison": raison, "code": self.code, "message": message}
+    def _etat(self, mode, message, jours=None, client="", raison="", info=None):
+        info = info or {}
+        return {"mode": mode, "jours": jours, "client": client, "raison": raison, "code": self.code, "message": message,
+                "offre": info.get("offre"), "offre_nom": info.get("offre_nom", ""), "emplacements": info.get("emplacements")}
 
     def _calculer(self, t):
         valides, alteres = self._lire_tous()
@@ -311,7 +342,7 @@ class Licence:
         if cle:
             try:
                 info = lire_cle(cle, self.octets_pc, self.publique)
-                return self._etat("licence", f"Licence activée — {info['client']}", client=info["client"])
+                return self._etat("licence", f"Licence {info['offre_nom']} activée — {info['client']}", client=info["client"], info=info)
             except ValueError:
                 pass  # clé non valable pour ce PC : on retombe sur l'essai
         debuts = [e["debut"] for e in valides if isinstance(e.get("debut"), (int, float))]

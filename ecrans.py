@@ -1636,6 +1636,8 @@ class EcranDepots(Ecran):
         self.bouton(b, "＋ Nouvel emplacement", self.nouveau, "depots.gerer", "Accent.TButton")
         self.bouton(b, "Modifier", self.modifier, "depots.gerer")
         self.bouton(b, "Désactiver / réactiver", self.basculer, "depots.gerer")
+        self.limite = ttk.Label(b, style="Info.TLabel")
+        self.limite.pack(side="right")
         self.tableau = Tableau(self, [("code", "Code", 70, "w"), ("nom", "Nom", 220, "w"), ("genre", "Type", 90, "w"),
                                       ("adr", "Adresse", 220, "w"), ("resp", "Responsable", 160, "w"), ("tel", "Téléphone", 130, "w"),
                                       ("nb", "Articles en stock", 120, "e"), ("val", "Valeur", 120, "e"), ("etat", "État", 80, "w")],
@@ -1654,6 +1656,8 @@ class EcranDepots(Ecran):
                                      fmt(s.get("nb_articles", 0)) if s else "", fmt(s["valeur"]) if s.get("valeur") is not None else "",
                                      "Actif" if d["actif"] else "Désactivé"], () if d["actif"] else ("inactif",)))
         self.tableau.remplir(lignes)
+        limite, actifs = self.base.limite_emplacements(), self.base._nb_emplacements_actifs()
+        self.limite.config(text=f"{actifs} emplacement(s) actif(s)" + (f" sur {limite} permis par votre licence" if limite else ""))
 
     def _champs(self):
         return [("nom", "Nom *", "texte"), ("genre", "Type", "choix", list(GENRES_DEPOT.items())), ("code", "Code court (ex. M1, D2)", "texte"),
@@ -2015,7 +2019,13 @@ class EcranLicence(Ecran):
             self.cle.pack(fill="x", pady=6)
             ttk.Button(a, text="Activer", style="Accent.TButton", command=self.activer).pack(anchor="w")
         else:
-            ttk.Label(self, text=f"Licence perpétuelle au nom de : {e['client']}", style="Info.TLabel").pack(anchor="w", pady=10)
+            ttk.Label(self, text=f"Licence perpétuelle au nom de : {e['client']}", style="Info.TLabel").pack(anchor="w", pady=(10, 2))
+            ttk.Label(self, text=f"Offre {e['offre_nom']} : {e['emplacements']} magasins et dépôts "
+                                 f"({self.base._nb_emplacements_actifs()} utilisés actuellement).", style="Info.TLabel").pack(anchor="w")
+        if e["mode"] == "essai":
+            ttk.Label(self, text="Pendant l'essai, le nombre de magasins et dépôts n'est pas limité. La licence fixera ce nombre "
+                                 "selon l'offre achetée : Boutique 2, Pro 5, Multi-sites 12 ou plus.", style="SousTitre.TLabel",
+                      wraplength=px(800), justify="left").pack(anchor="w", pady=(10, 0))
         ttk.Label(self, text=f"NEXORA Gestion de stock — version {db.VERSION}", style="SousTitre.TLabel").pack(anchor="w", pady=(16, 0))
 
     @action
