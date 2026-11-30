@@ -12,17 +12,17 @@ Il fait partie de la gamme NEXORA : même technologie, même habillage et même 
 | --- | --- |
 | Emplacements | Magasins et dépôts (5 + 5 pour le premier client), avec un stock par emplacement |
 | Articles | Références automatiques, familles et sous-familles, dimension, marque, unités entières ou décimales, conditionnement (carton de 50…), code-barres, stock minimum, prix |
-| Entrées | Achats fournisseurs, retours clients, stock initial. Le coût moyen pondéré est recalculé automatiquement |
-| Sorties | Vente, livraison sur chantier, casse, perte, usage interne, retour fournisseur. Refus si le stock est insuffisant |
+| Entrées | Achats fournisseurs, retours clients, stock initial. Chaque ligne peut être rangée dans un emplacement différent (« Rangé dans »). Le coût moyen pondéré est recalculé automatiquement |
+| Sorties | Vente, livraison sur chantier, casse, perte, usage interne, retour fournisseur. Un même bon peut regrouper des articles pris dans plusieurs magasins et dépôts : chaque ligne garde sa provenance (« Pris dans »), imprimée sur le bon. Refus si le stock est insuffisant à l'emplacement choisi |
 | Transferts | D'un emplacement à l'autre, avec un bon imprimable à signer au départ et à l'arrivée |
 | Annulation | Mouvements inverses, motif obligatoire, réservée au directeur. Rien n'est jamais effacé |
 | Inventaires | Fiche de comptage « à l'aveugle », saisie au clavier ou à la douchette, écarts valorisés, ajustement par écart (les ventes pendant le comptage sont respectées) |
 | Alertes | Articles à commander par fournisseur, quantité suggérée d'après les ventes réelles, ruptures, articles dormants |
 | Rapports | Stock valorisé, stock par emplacement, stock à une date, mouvements, sorties par article, achats par fournisseur, valeur par emplacement. Impression, PDF ou vrai fichier Excel (.xlsx) |
 | Import | Fichier Excel (.xlsx) ou CSV lus directement, colonnes reconnues par leur nom. Une simple liste peut aussi être collée |
-| Sécurité | 4 rôles (directeur, gestionnaire, magasinier sans les prix, consultation). Journal des actions, code de secours, code maître de l'éditeur |
+| Sécurité | 4 rôles (directeur, gestionnaire, magasinier sans les prix, consultation). Journal des actions et mouvements scellés (toute modification de la base hors logiciel est détectée), code de secours, code maître de l'éditeur |
 | Licence | Essai de 14 jours, puis lecture seule. Licence perpétuelle liée au PC, signée Ed25519, sans Internet |
-| Sauvegardes | Automatique chaque jour, sur clé USB, restauration contrôlée |
+| Sauvegardes | Enregistrement immédiat de chaque opération, brouillon des bons en cours de saisie (coupures de courant), copie automatique toutes les 30 minutes et à la fermeture, second dossier possible (clé USB), restauration contrôlée |
 
 ## Fichiers
 
@@ -34,7 +34,7 @@ Il fait partie de la gamme NEXORA : même technologie, même habillage et même 
 | `db.py` | Base de données et règles métier : stock par emplacement, coût moyen, bons, inventaires, rapports |
 | `tableur.py` | Lecture et écriture Excel (.xlsx) et CSV sans module externe |
 | `documents.py` | Bons et rapports imprimables (HTML, puis impression ou PDF depuis le navigateur) |
-| `licence.py`, `ed25519.py` | Essai et licence (repris de la Gestion commerciale, séparés par le préfixe `NS1`) |
+| `licence.py`, `ed25519.py` | Essai et licence (repris de la Gestion commerciale, séparés par le préfixe `NS2` ; l'offre et le nombre d'emplacements sont inscrits dans la clé) |
 | `droits.py`, `theme.py` | Rôles et droits ; habillage NEXORA |
 | `emetteur_licences_stock.py`, `Licences_Stock.bat` | **Outil de l'éditeur**, à garder sur la clé USB |
 | `Construire_exe.bat`, `Fabriquer_installateur.bat`, `installateur.iss` | Fabrication du programme et de l'installateur |
