@@ -105,7 +105,8 @@ permet de choisir un autre magasin ou dépôt.</li>
 <li><b>Enregistrer le bon</b>, ou <b>Enregistrer et imprimer</b> pour le bon d'entrée signé (livreur / réceptionnaire).</li>
 </ol>
 <div class="encadre">Le <b>coût moyen pondéré</b> de l'article est recalculé à chaque achat : la valeur de votre stock est
-toujours juste, même quand les prix des fournisseurs changent.</div>
+toujours juste, même quand les prix des fournisseurs changent. Un article créé avec du stock mais <b>sans prix d'achat</b> a
+un coût de 0 : ouvrez sa fiche (<i>Modifier</i>), saisissez le prix d'achat, et son stock prend ce coût.</div>
 
 <h2 id="sorties">4. Enregistrer une sortie</h2>
 <p>Menu <b>Sorties → Nouvelle sortie</b> (ou <kbd>F3</kbd>). Motifs : <i>Vente au comptoir</i>, <i>Livraison client / chantier</i>,
@@ -122,6 +123,10 @@ vous montre ce qu'il y a, et le message indique où l'article est disponible ail
 <p>Menu <b>Transferts → Nouveau transfert</b> (ou <kbd>F4</kbd>). Choisissez le <b>départ</b> et l'<b>arrivée</b>, ajoutez les
 articles. Le stock total ne change pas : la marchandise passe d'un emplacement à l'autre. Imprimez le bon de transfert : il
 accompagne la marchandise et se signe au départ et à l'arrivée.</p>
+<p><b>Retrouver un bon :</b> les listes des entrées, des sorties et des transferts montrent pour chaque bon les <b>articles</b>
+et la <b>quantité</b> (par unité : « 300 barre + 50 pce »). Cliquez sur un bon : le cadre <b>Détail du bon</b>, en bas de
+l'écran, affiche toutes ses lignes (article, provenance, quantité, coût, montant) sans rien ouvrir. La case <i>Rechercher</i>
+trouve un bon par son numéro, le client, le fournisseur… ou le nom d'un article (« pvc 75 »).</p>
 
 <h2 id="annuler">6. Corriger une erreur</h2>
 <p>Rien ne s'efface dans NEXORA Stock : c'est ce qui protège votre marchandise contre les vols et les « erreurs » arrangeantes.
@@ -131,10 +136,13 @@ le bon correct.</p>
 
 <h2 id="inventaire">7. Faire un inventaire</h2>
 <ol>
-<li>Menu <b>Inventaires → Nouvel inventaire</b> : choisissez l'emplacement (et une famille si vous comptez par rayon).</li>
+<li>Menu <b>Inventaires → Nouvel inventaire</b> : choisissez l'emplacement (et une famille si vous comptez par rayon).
+Seuls les articles <b>qui sont en stock dans cet emplacement</b> sont sur la fiche. Si aucun ne s'y trouve, le logiciel refuse
+et indique où ils sont (par exemple : « PRESSION DE 20 → Dépôt 1 : 300 barre »).</li>
 <li><b>Fiche de comptage</b> : imprimez-la. Les quantités du logiciel n'y figurent pas : on compte ce qu'on voit.</li>
 <li>Comptez, puis <b>Saisir le comptage</b> : choisissez ou scannez l'article, tapez la quantité, <kbd>Entrée</kbd> (on passe
-à l'article suivant).</li>
+à l'article suivant). Un article scanné qui n'est pas sur la fiche est signalé avec l'endroit où il devrait être ; s'il est
+vraiment là, répondez Oui pour l'ajouter au comptage.</li>
 <li>Le directeur ou le gestionnaire regarde les <b>écarts</b> (manquants en rouge, surplus en vert, avec leur valeur),
 puis <b>Valide l'inventaire</b> : le stock est ajusté par un bon d'ajustement.</li>
 </ol>

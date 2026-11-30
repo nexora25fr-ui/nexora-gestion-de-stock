@@ -248,6 +248,37 @@ class TestMouvements(unittest.TestCase):
         self.assertEqual(len(b.bon(bid)["emplacements"]), 15)
         self.assertEqual(b.article(pvc)["total"], 5500 + 35 - 15)
 
+    def test_stock_saisi_sans_prix_prend_le_cout_plus_tard(self):
+        """PVC DE 100 créé avec 2000 barres sans prix d'achat (coût 0) : saisir le prix ensuite donne enfin un coût au stock."""
+        b = self.b
+        pvc = b.ajouter_article("PVC DE 100", unite(b, "barre"), stock_initial=2000, depot_initial=self.d["M1"])
+        self.assertEqual(b.article(pvc)["cump"], 0)
+        b.modifier_article(pvc, prix_achat=2000)
+        self.assertEqual(b.article(pvc)["cump"], 2000)
+        bid = b.creer_bon("sortie", "vente", self.d["M1"], [{"article_id": pvc, "quantite": 300}])
+        self.assertEqual(b.bon(bid)["valeur"], 600000)
+        # un coût déjà connu n'est jamais écrasé par un nouveau prix d'achat (il évolue par les entrées)
+        b.modifier_article(pvc, prix_achat=2500)
+        self.assertEqual(b.article(pvc)["cump"], 2000)
+
+    def test_liste_des_bons_montre_articles_et_quantites(self):
+        """La liste des transferts (et des autres bons) dit ce qui a bougé et combien, sans ouvrir le bon."""
+        b = self.b
+        pvc75 = b.ajouter_article("PVC DE 75", unite(b, "pce"), dimension="4M", prix_achat=1800, stock_initial=800, depot_initial=self.d["M1"])
+        coude = b.ajouter_article("Coude PVC 75", unite(b, "pce"), prix_achat=300, stock_initial=100, depot_initial=self.d["M1"])
+        b.creer_bon("transfert", "transfert", self.d["M1"], [{"article_id": pvc75, "quantite": 500}], depot_dest_id=self.d["D1"])
+        t = b.liste_bons("transfert")[0]
+        self.assertEqual((t["depot"], t["depot_dest"], t["articles"], t["quantites"], t["valeur"]),
+                         ("Magasin 1", "Dépôt 1", "PVC DE 75 4M × 500 pce", "500 pce", 900000))
+        b.creer_bon("sortie", "vente", self.d["M1"], [{"article_id": pvc75, "quantite": 20}, {"article_id": coude, "quantite": 15},
+                                                      {"article_id": pvc75, "quantite": 5}])
+        s = b.liste_bons("sortie")[0]
+        self.assertEqual(s["articles"], "PVC DE 75 4M × 25 pce ; Coude PVC 75 × 15 pce")
+        self.assertEqual(s["quantites"], "40 pce")
+        # la recherche trouve un bon par le nom d'un de ses articles
+        self.assertEqual(len(b.liste_bons("transfert", recherche="pvc 75")), 1)
+        self.assertEqual(len(b.liste_bons("transfert", recherche="robinet")), 0)
+
     def test_quantites_entieres_ou_decimales_selon_unite(self):
         b = self.b
         with self.assertRaises(ValueError):
@@ -362,6 +393,35 @@ class TestInventaire(unittest.TestCase):
         b.valider_inventaire(inv, non_comptes_a_zero=True)
         self.assertEqual(b.article(self.c)["total"], 0)
         self.assertEqual(b.article(self.z)["total"], 0)
+
+    def test_seuls_les_articles_presents_dans_l_emplacement(self):
+        """Cas réel : PRESSION DE 20 est au Dépôt 1 ; un inventaire du Magasin 1 ne doit pas la proposer."""
+        b = self.b
+        fam = b.ajouter_famille("Tubes PVC pression")
+        pression = b.ajouter_article("PRESSION DE 20", unite(b, "barre"), dimension="6M", famille_id=fam, stock_initial=300,
+                                     depot_initial=self.d["D1"])
+        with self.assertRaises(ValueError) as e:
+            b.creer_inventaire(self.d["M1"], fam)
+        self.assertIn("Magasin 1", str(e.exception))
+        self.assertIn("PRESSION DE 20 6M → Dépôt 1 : 300 barre", str(e.exception))
+        # au Dépôt 1 : il y est
+        inv = b.creer_inventaire(self.d["D1"], fam)
+        self.assertEqual([l["article_id"] for l in b.lignes_inventaire(inv)], [pression])
+        b.abandonner_inventaire(inv)
+        # inventaire complet du Magasin 1 : les 3 articles du magasin, pas la PRESSION DE 20
+        inv = b.creer_inventaire(self.d["M1"])
+        self.assertNotIn(pression, [l["article_id"] for l in b.lignes_inventaire(inv)])
+        self.assertEqual(len(b.lignes_inventaire(inv)), 3)
+        # trouvée physiquement au Magasin 1 (déposée sans bon) : ajoutée au comptage, puis l'écart crée le stock
+        b.ajouter_a_inventaire(inv, pression)
+        b.saisir_comptage(inv, pression, 20)
+        b.valider_inventaire(inv)
+        stocks = {s["code"]: s["quantite"] for s in b.article(pression)["stocks"]}
+        self.assertEqual((stocks["M1"], stocks["D1"]), (20, 300))
+        # l'option « articles absents compris » reste possible
+        inv = b.creer_inventaire(self.d["M2"], fam, avec_absents=True)
+        self.assertEqual(len(b.lignes_inventaire(inv)), 1)
+        self.assertEqual(b.ou_se_trouve(pression), "Magasin 1 : 20 barre, Dépôt 1 : 300 barre")
 
     def test_abandon(self):
         b = self.b

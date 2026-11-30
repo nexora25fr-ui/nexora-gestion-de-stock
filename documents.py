@@ -106,8 +106,9 @@ def html_bon(bon, entreprise, devise="FCFA", utilisateur=""):
         cadres = [f"<div class='cadre'><b>{'Pris dans' if genre == 'sortie' else 'Rangé dans'}</b>"
                   f"{esc(', '.join(bon['emplacements']))}</div>"]
     else:
-        cadres = [f"<div class='cadre'><b>{'Départ' if genre == 'transfert' else 'Emplacement'}</b>"
-                  f"{esc(bon['lignes'][0]['depot_ligne_nom'] if bon.get('lignes') and genre != 'transfert' else bon['depot'])}</div>"]
+        depart = (f"{bon['depot']} ({bon['depot_code']})" if genre == "transfert"
+                  else bon["lignes"][0]["depot_ligne_nom"] if bon.get("lignes") else bon["depot"])
+        cadres = [f"<div class='cadre'><b>{'Départ' if genre == 'transfert' else 'Emplacement'}</b>{esc(depart)}</div>"]
     if genre == "transfert":
         cadres.append(f"<div class='cadre'><b>Arrivée</b>{esc(bon['depot_dest'] or '')} ({esc(bon['depot_dest_code'] or '')})</div>")
     if bon.get("fournisseur"):

@@ -1221,13 +1221,18 @@ class Base:
             raise ValueError("La référence est obligatoire.")
         if self._un("SELECT 1 FROM articles WHERE reference=? AND id<>?", (a["reference"], article_id)):
             raise ValueError(f"La référence « {a['reference']} » existe déjà.")
-        if ex["cump"] == 0 and a.get("prix_achat") and not self._stock_total(article_id):
-            a["cump"] = a["prix_achat"]  # tant qu'il n'y a pas de stock, le coût suit le prix d'achat
+        cout_fixe = ""
+        if abs(ex["cump"]) <= EPS and a.get("prix_achat"):
+            # coût moyen à 0 = coût inconnu (pas encore de stock, ou stock saisi sans prix d'achat) : il prend le prix d'achat
+            a["cump"] = a["prix_achat"]
+            stock = self._stock_total(article_id)
+            if abs(stock) > EPS:
+                cout_fixe = f" — {fmt_qte(stock)} en stock sans coût : coût moyen fixé à {fmt(a['prix_achat'])}"
         cols = ["reference", "designation", "famille_id", "marque", "dimension", "unite_id", "colis_nom", "colis_qte",
                 "code_barres", "seuil", "prix_achat", "cump", "prix_vente", "fournisseur_id", "note"]
         with self.cx:
             self.cx.execute(f"UPDATE articles SET {','.join(c + '=?' for c in cols)} WHERE id=?", [a.get(c) for c in cols] + [article_id])
-            detail = f"{a['reference']} — {a['designation']}{changement_unite}"
+            detail = f"{a['reference']} — {a['designation']}{changement_unite}{cout_fixe}"
             if stock_initial > 0:
                 bon = self._creer_bon_tx("entree", "stock_initial", depot_initial,
                                          [{"article_id": article_id, "quantite": stock_initial, "prix_unitaire": a.get("prix_achat", 0)}],
@@ -1686,9 +1691,11 @@ class Base:
             args += [depot_id, depot_id, depot_id]
         if not inclure_annules:
             where.append("b.annule=0")
-        for mot in sans_accents(recherche).split():
-            where.append("sa(b.numero||' '||b.tiers||' '||b.reference_externe||' '||b.note||' '||COALESCE(f.nom,'')) LIKE ? ESCAPE '\\'")
-            args.append(_like(mot))
+        for mot in sans_accents(recherche).split():  # numéro, client, fournisseur, pièce… ou un article du bon
+            where.append("(sa(b.numero||' '||b.tiers||' '||b.reference_externe||' '||b.note||' '||COALESCE(f.nom,'')) LIKE ? ESCAPE '\\'"
+                         " OR EXISTS (SELECT 1 FROM lignes_bon lr JOIN articles ar ON ar.id=lr.article_id WHERE lr.bon_id=b.id"
+                         " AND sa(ar.reference||' '||ar.designation||' '||ar.dimension||' '||ar.code_barres) LIKE ? ESCAPE '\\'))")
+            args += [_like(mot), _like(mot)]
         sql = f"""SELECT b.*, d.nom depot, dd.nom depot_dest, f.nom fournisseur,
                          (SELECT COUNT(*) FROM lignes_bon l WHERE l.bon_id=b.id) nb_lignes,
                          (SELECT GROUP_CONCAT(DISTINCT dl.nom) FROM lignes_bon l JOIN depots dl ON dl.id=COALESCE(l.depot_id, b.depot_id)
@@ -1704,7 +1711,35 @@ class Base:
             if not voir_prix:
                 d["valeur"] = None
             res.append(d)
+        self._resumer_bons(res)
         return res
+
+    def _resumer_bons(self, bons):
+        """Ajoute à chaque bon « articles » (ce qui a bougé, en clair) et « quantites » (total par unité), pour voir la
+        marchandise et les quantités directement dans les listes, sans ouvrir le bon."""
+        lignes = {}
+        ids = [b["id"] for b in bons]
+        for i in range(0, len(ids), 500):
+            lot = ids[i:i + 500]
+            for r in self._q(f"""SELECT l.bon_id, l.quantite, a.designation, a.dimension, u.code unite
+                                  FROM lignes_bon l JOIN articles a ON a.id=l.article_id JOIN unites u ON u.id=a.unite_id
+                                  WHERE l.bon_id IN ({','.join('?' * len(lot))}) ORDER BY l.id""", lot):
+                lignes.setdefault(r["bon_id"], []).append(r)
+        for b in bons:
+            ls = lignes.get(b["id"], [])
+            signe = b["genre"] == "ajustement"
+            par_article, par_unite = {}, {}
+            for l in ls:
+                nom = f"{l['designation']} {l['dimension']}".strip()
+                q, u = par_article.get(nom, (0, l["unite"]))
+                par_article[nom] = (q + l["quantite"], u)
+                par_unite[l["unite"]] = par_unite.get(l["unite"], 0) + (l["quantite"] if signe else abs(l["quantite"]))
+            def q_txt(q):
+                return ("+" if signe and q > 0 else "") + fmt_qte(round(q, 3))
+            morceaux = [f"{nom} × {q_txt(q)} {u}" for nom, (q, u) in par_article.items()]
+            b["articles"] = " ; ".join(morceaux[:3]) + (f" ; + {len(morceaux) - 3} autre(s)" if len(morceaux) > 3 else "")
+            b["quantites"] = " + ".join(f"{q_txt(q)} {u}" for u, q in par_unite.items())
+        return bons
 
     def bon(self, bon_id):
         """Bon complet avec ses lignes (pour l'affichage et l'impression)."""
@@ -1741,33 +1776,92 @@ class Base:
         return d
 
     # ================================================================ inventaires
-    def creer_inventaire(self, depot_id, famille_id=None, note=""):
-        """Ouvre un inventaire sur un emplacement (toute la marchandise ou une famille). La quantité théorique de chaque
-        article est relevée à l'ouverture : comptez juste après. Un seul inventaire en cours par emplacement."""
-        self._exiger("inventaire.compter")
-        d = self._depot_actif(depot_id)
-        if self._un("SELECT 1 FROM inventaires WHERE depot_id=? AND statut='en_cours'", (depot_id,)):
-            raise ValueError(f"Un inventaire est déjà en cours sur « {d['nom']} » : terminez-le ou abandonnez-le.")
+    def preparer_inventaire(self, depot_id, famille_id=None):
+        """Articles (actifs, de la famille choisie) présents dans l'emplacement, et ceux qui n'y sont pas, avec l'endroit
+        où ils se trouvent. Retourne {"presents": [ids], "absents": [{"article", "ailleurs"}]}."""
         where, args = ["a.actif=1"], [depot_id]
         if famille_id:
             ids = self._ids_famille(famille_id)
             where.append(f"a.famille_id IN ({','.join('?' * len(ids))})")
             args += ids
+        presents, absents = [], []
+        for r in self._q(f"""SELECT a.id, a.designation, a.dimension, COALESCE(s.quantite, 0) ici FROM articles a
+                             LEFT JOIN stocks s ON s.article_id=a.id AND s.depot_id=?
+                             WHERE {' AND '.join(where)} ORDER BY a.designation COLLATE NOCASE, a.dimension""", args):
+            if abs(r["ici"]) > EPS:
+                presents.append(r["id"])
+                continue
+            absents.append({"article_id": r["id"], "article": f"{r['designation']} {r['dimension']}".strip(),
+                            "ailleurs": self.ou_se_trouve(r["id"])})
+        return {"presents": presents, "absents": absents}
+
+    @staticmethod
+    def _texte_absents(absents, maxi=8):
+        lignes = [f"• {x['article']} → {x['ailleurs']}" for x in absents[:maxi]]
+        if len(absents) > maxi:
+            lignes.append(f"• … et {len(absents) - maxi} autre(s)")
+        return "\n".join(lignes)
+
+    def creer_inventaire(self, depot_id, famille_id=None, note="", avec_absents=False):
+        """Ouvre un inventaire sur un emplacement (toute la marchandise ou une famille). La quantité théorique de chaque
+        article est relevée à l'ouverture : comptez juste après. Un seul inventaire en cours par emplacement.
+        Seuls les articles qui SONT dans cet emplacement (stock non nul) sont à compter ; avec_absents=True ajoute ceux qui
+        n'y sont pas (pour retrouver de la marchandise déposée sans bon)."""
+        self._exiger("inventaire.compter")
+        d = self._depot_actif(depot_id)
+        if self._un("SELECT 1 FROM inventaires WHERE depot_id=? AND statut='en_cours'", (depot_id,)):
+            raise ValueError(f"Un inventaire est déjà en cours sur « {d['nom']} » : terminez-le ou abandonnez-le.")
+        prep = self.preparer_inventaire(depot_id, famille_id)
+        ids = prep["presents"] + ([x["article_id"] for x in prep["absents"]] if avec_absents else [])
+        if not ids:
+            if not prep["absents"]:
+                raise ValueError("Aucun article à compter pour ce choix.")
+            famille = self._un("SELECT nom FROM familles WHERE id=?", (famille_id,)) if famille_id else None
+            quoi = f"de la famille « {famille['nom']} »" if famille else "actif"
+            raise ValueError(f"Aucun article {quoi} n'est en stock dans « {d['nom']} » : il n'y a rien à y compter.\n\n"
+                             f"Où se trouvent ces articles :\n{self._texte_absents(prep['absents'])}\n\n"
+                             "Ouvrez l'inventaire sur le bon emplacement. Si de la marchandise a pu être déposée ici sans bon, "
+                             "cochez « Compter aussi les articles absents de cet emplacement ».")
         date = aujourdhui()
         with self.cx:
             numero = self._numero("INV", date, table="inventaires")
             inv = self.cx.execute("""INSERT INTO inventaires(numero, depot_id, famille_id, date, note, utilisateur, cree_le)
                                      VALUES (?,?,?,?,?,?,?)""",
                                   (numero, depot_id, famille_id or None, date, _texte(note, 300), self._nom_utilisateur(), maintenant())).lastrowid
-            self.cx.execute(f"""INSERT INTO lignes_inventaire(inventaire_id, article_id, theorique, cout)
-                                SELECT ?, a.id, COALESCE(s.quantite, 0), a.cump FROM articles a
-                                LEFT JOIN stocks s ON s.article_id=a.id AND s.depot_id=?
-                                WHERE {' AND '.join(where)}""", [inv] + args)
-            n = self._un("SELECT COUNT(*) c FROM lignes_inventaire WHERE inventaire_id=?", (inv,))["c"]
-            if not n:
-                raise ValueError("Aucun article à compter pour ce choix.")
-            self._journal("Inventaire ouvert", f"{numero} — {d['nom']} — {n} article(s)")
+            for i in range(0, len(ids), 500):
+                lot = ids[i:i + 500]
+                self.cx.execute(f"""INSERT INTO lignes_inventaire(inventaire_id, article_id, theorique, cout)
+                                    SELECT ?, a.id, COALESCE(s.quantite, 0), a.cump FROM articles a
+                                    LEFT JOIN stocks s ON s.article_id=a.id AND s.depot_id=?
+                                    WHERE a.id IN ({','.join('?' * len(lot))})""", [inv, depot_id] + lot)
+            self._journal("Inventaire ouvert", f"{numero} — {d['nom']} — {len(ids)} article(s)"
+                          + (" (articles absents compris)" if avec_absents and prep["absents"] else ""))
         return inv
+
+    def ajouter_a_inventaire(self, inventaire_id, article_id):
+        """Ajoute au comptage un article qui n'était pas sur la fiche (trouvé physiquement dans l'emplacement)."""
+        self._exiger("inventaire.compter")
+        i = self.inventaire(inventaire_id)
+        if i["statut"] != "en_cours":
+            raise ValueError("Cet inventaire est terminé.")
+        a = self._un("SELECT * FROM articles WHERE id=? AND actif=1", (article_id,))
+        if not a:
+            raise ValueError("Article introuvable ou désactivé.")
+        if self._un("SELECT 1 FROM lignes_inventaire WHERE inventaire_id=? AND article_id=?", (inventaire_id, article_id)):
+            return
+        with self.cx:
+            self.cx.execute("INSERT INTO lignes_inventaire(inventaire_id, article_id, theorique, cout) VALUES (?,?,?,?)",
+                            (inventaire_id, article_id, self._stock_depot(article_id, i["depot_id"]), a["cump"]))
+            self._journal("Inventaire : article ajouté", f"{i['numero']} — {a['reference']} {a['designation']}")
+
+    def ou_se_trouve(self, article_id):
+        """« Dépôt 1 : 300 barre, Magasin 2 : 5 barre » (emplacements actifs où l'article a du stock)."""
+        u = self._un("SELECT u.code FROM articles a JOIN unites u ON u.id=a.unite_id WHERE a.id=?", (article_id,))
+        return ", ".join(f"{x['nom']} : {fmt_qte(x['quantite'])} {u['code'] if u else ''}".strip() for x in self._q(
+            """SELECT d.nom, s.quantite FROM stocks s JOIN depots d ON d.id=s.depot_id
+               WHERE s.article_id=? AND d.actif=1 AND ABS(s.quantite) > 1e-9
+               ORDER BY d.genre DESC, length(d.code), d.code""", (article_id,))) \
+            or "aucun stock nulle part"
 
     def liste_inventaires(self, limite=500):
         self._exiger_un("inventaire.compter", "rapports.voir")

@@ -638,17 +638,34 @@ class EcranBons(Ecran):
         self.bouton(b, "Voir / imprimer", self.imprimer)
         self.bouton(b, "Annuler le bon…", self.annuler, "bons.annuler", "Danger.TButton")
         self.bouton(b, "Exporter Excel", self.exporter, "rapports.voir", cote="right")
-        cols = [("date", "Date", 85, "w"), ("num", "N°", 120, "w"), ("motif", "Motif", 190, "w")]
+        self.voir_prix = self.base.a_droit("prix.voir")
+        # l'essentiel d'abord : d'où, vers où / pour qui, QUOI et COMBIEN
+        cols = [("date", "Date", 82, "w"), ("num", "N°", 112, "w")]
         if genre == "transfert":
-            cols += [("dep", "Départ", 170, "w"), ("arr", "Arrivée", 170, "w")]
+            cols += [("dep", "Départ", 110, "w"), ("arr", "Arrivée", 110, "w")]
         else:
-            cols += [("dep", "Emplacement(s)", 200, "w"), ("tiers", "Fournisseur / client", 190, "w")]
-        cols += [("piece", "Pièce", 100, "w"), ("nb", "Lignes", 60, "e"), ("val", "Valeur", 110, "e"), ("par", "Saisi par", 120, "w"),
-                 ("etat", "État", 160, "w")]
-        self.tableau = Tableau(self, cols, hauteur=12, sur_double_clic=self.imprimer)
-        self.tableau.pack(fill="both", expand=True)
+            cols += [("motif", "Motif", 150, "w"), ("dep", "Emplacement(s)", 130, "w"), ("tiers", "Fournisseur / client", 150, "w")]
+        cols += [("art", "Articles", 300, "w"), ("qte", "Quantité", 110, "e")]
+        if self.voir_prix:
+            cols += [("val", "Valeur", 100, "e")]
+        cols += [("piece", "Pièce", 90, "w"), ("nb", "Lignes", 55, "e"), ("par", "Saisi par", 120, "w"), ("etat", "État", 160, "w")]
+        # bas de l'écran (placé avant la liste pour rester visible sur les petits écrans) : détail du bon choisi
         self.pied = ttk.Label(self, style="Info.TLabel")
-        self.pied.pack(anchor="w", pady=(6, 0))
+        self.pied.pack(side="bottom", anchor="w", pady=(6, 0))
+        self.cadre_detail = ttk.LabelFrame(self, text=" Détail du bon ", padding=(8, 4, 8, 6))
+        self.cadre_detail.pack(side="bottom", fill="x", pady=(8, 0))
+        self.lbl_detail = ttk.Label(self.cadre_detail, style="Info.TLabel", text="Cliquez sur un bon pour voir ses articles et ses quantités.")
+        self.lbl_detail.pack(anchor="w", pady=(0, 4))
+        cd = [("n", "N°", 40, "e"), ("ref", "Référence", 100, "w"), ("des", "Désignation", 300, "w")]
+        if genre in ("entree", "sortie"):
+            cd += [("emp", "Rangé dans" if genre == "entree" else "Pris dans", 150, "w")]
+        cd += [("qte", "Quantité", 100, "e"), ("u", "Unité", 70, "center")]
+        if self.voir_prix:
+            cd += [("pu", "Coût unitaire", 110, "e"), ("mt", "Montant", 120, "e")]
+        self.detail = Tableau(self.cadre_detail, cd, hauteur=4)
+        self.detail.pack(fill="x")
+        self.tableau = Tableau(self, cols, hauteur=8, sur_double_clic=self.imprimer, sur_selection=self._montrer_detail)
+        self.tableau.pack(fill="both", expand=True)
         self.bons = []
         self.actualiser()
 
@@ -658,19 +675,60 @@ class EcranBons(Ecran):
         self.bons = self.base.liste_bons(self.genre, debut, fin, self.depot.valeur(), self.recherche.get())
         lignes, total = [], 0
         for b in self.bons:
-            emplacements = b["depot"] if self.genre == "transfert" else (b["emplacements"] or b["depot"]).replace(",", ", ")
-            v = [date_fr(b["date"]), b["numero"], b["motif_libelle"], emplacements]
-            v += [b["depot_dest"] or ""] if self.genre == "transfert" else [b["fournisseur"] or b["tiers"] or ""]
+            v = [date_fr(b["date"]), b["numero"]]
+            if self.genre == "transfert":
+                v += [b["depot"], b["depot_dest"] or ""]
+            else:
+                v += [b["motif_libelle"], (b["emplacements"] or b["depot"]).replace(",", ", "), b["fournisseur"] or b["tiers"] or ""]
+            v += [b["articles"], b["quantites"]]
+            if self.voir_prix:
+                v.append("" if b["valeur"] is None else fmt(b["valeur"]))
             etat = f"ANNULÉ — {b['motif_annulation']}" if b["annule"] else "Validé"
-            v += [b["reference_externe"], b["nb_lignes"], "" if b["valeur"] is None else fmt(b["valeur"]), b["utilisateur"], etat]
+            v += [b["reference_externe"], b["nb_lignes"], b["utilisateur"], etat]
             if not b["annule"] and b["valeur"] is not None:
                 total += b["valeur"]
             lignes.append((b["id"], v, ("annule",) if b["annule"] else ()))
         self.tableau.remplir(lignes)
+        if lignes and not self.tableau.selection_id():  # le bon le plus récent est détaillé d'office
+            self.tableau.selectionner(self.tableau.tree.get_children()[0])
+        self._montrer_detail()
         texte = f"{len(lignes)} bon(s) du {self.du.get()} au {self.au.get()}"
-        if self.base.a_droit("prix.voir"):
+        if self.voir_prix:
             texte += f" — valeur (hors annulés) : {fmt(total)} {self.base.devise()}"
         self.pied.config(text=texte)
+
+    def _montrer_detail(self):
+        bid = self.tableau.selection_id()
+        if not bid:
+            self.cadre_detail.config(text=" Détail du bon ")
+            self.lbl_detail.config(text="Cliquez sur un bon pour voir ses articles et ses quantités.")
+            self.detail.remplir([])
+            return
+        try:
+            b = self.base.bon(bid)
+        except ValueError:
+            return
+        if b["genre"] == "transfert":
+            ou = f"de « {b['depot']} » vers « {b['depot_dest'] or ''} »"
+        else:
+            ou = ("pris dans " if b["genre"] == "sortie" else "rangé dans " if b["genre"] == "entree" else "") + ", ".join(b["emplacements"])
+        qui = b.get("fournisseur") or b.get("tiers") or ""
+        self.cadre_detail.config(text=f" Détail du bon {b['numero']} ")
+        resume = next((x["quantites"] for x in self.bons if x["id"] == b["id"]), "")
+        self.lbl_detail.config(text=f"{b['motif_libelle']} — {ou}" + (f" — {qui}" if qui else "")
+                               + f"   ·   {len(b['lignes'])} ligne(s), quantité totale : {resume}"
+                               + ("   ·   ANNULÉ" if b["annule"] else ""))
+        res = []
+        for n, l in enumerate(b["lignes"], 1):
+            q = l["quantite"]
+            v = [n, l["reference"], f"{l['designation']} {l['dimension']}".strip()]
+            if self.genre in ("entree", "sortie"):
+                v.append(l["depot_ligne_nom"])
+            v += [("+" if b["genre"] == "ajustement" and q > 0 else "") + fmt_qte(q), l["unite"]]
+            if self.voir_prix:
+                v += ["" if l["prix_unitaire"] is None else fmt(l["prix_unitaire"]), "" if l["montant"] is None else fmt(l["montant"])]
+            res.append((f"{bid}-{n}", v, ("annule",) if b["annule"] else ()))
+        self.detail.remplir(res, garder_selection=False)
 
     def imprimer(self):
         bid = self.tableau.selection_id()
@@ -1186,13 +1244,26 @@ class EcranInventaires(Ecran):
                      "Les ventes faites pendant le comptage sont prises en compte à la validation.", "info"),
             ("depot", "Emplacement à compter", "choix", choix_depots(self.base)),
             ("famille", "Famille (facultatif)", "choix", choix_familles(self.base, "— Toutes les familles —")),
-            ("note", "Note", "texte")], bouton="Ouvrir l'inventaire",
-            valider=lambda v: self.base.creer_inventaire(v["depot"], v["famille"], v["note"]))
+            ("absents", "Compter aussi les articles absents de cet emplacement (pour retrouver de la marchandise "
+                        "déposée sans bon). Sinon, seuls les articles qui y sont en stock sont sur la fiche.", "case"),
+            ("note", "Note", "texte")], bouton="Ouvrir l'inventaire", valider=self._ouvrir)
         if rep:
             self.actualiser()
-            self.tableau.selectionner(rep)
-            if messagebox.askyesno("Inventaire ouvert", "Inventaire ouvert. Imprimer la fiche de comptage maintenant ?", parent=self):
+            self.tableau.selectionner(rep["inv"])
+            texte = f"Inventaire ouvert : {rep['nb']} article(s) à compter dans « {rep['depot']} »."
+            if rep["absents"] and not rep["avec_absents"]:
+                texte += (f"\n\n{len(rep['absents'])} article(s) choisi(s) ne sont pas dans cet emplacement et ne sont pas sur la fiche :\n"
+                          + self.base._texte_absents(rep["absents"], 6))
+            texte += "\n\nImprimer la fiche de comptage maintenant ?"
+            if messagebox.askyesno("Inventaire ouvert", texte, parent=self):
                 self.fiche()
+
+    def _ouvrir(self, v):
+        prep = self.base.preparer_inventaire(v["depot"], v["famille"])
+        inv = self.base.creer_inventaire(v["depot"], v["famille"], v["note"], bool(v.get("absents")))
+        i = self.base.inventaire(inv)
+        nb = len(self.base.lignes_inventaire(inv, avec_theorique=False))
+        return {"inv": inv, "nb": nb, "depot": i["depot"], "absents": prep["absents"], "avec_absents": bool(v.get("absents"))}
 
     def _choisi(self):
         iid = self.tableau.selection_id()
@@ -1347,19 +1418,37 @@ class SaisieInventaire(tk.Toplevel):
             self.lbl.config(text=f"{l['reference']} — {l['designation']} {l['dimension']} ({l['unite']})".strip())
             self.qte.set("" if l["compte"] is None else fmt_qte(l["compte"]))
 
+    @action
     def _scanner(self, _e=None):
         code = self.recherche.get().strip()
+        if not code:
+            return "break"
         try:
             a = self.base.trouver_article(code)
         except ValueError:
             a = None
-        if a and any(l["article_id"] == a["id"] for l in self.base.lignes_inventaire(self.inv_id, avec_theorique=False)):
+        if a and not any(l["article_id"] == a["id"] for l in self.base.lignes_inventaire(self.inv_id, avec_theorique=False)):
+            # article connu mais pas sur la fiche : selon le stock, il n'est pas dans cet emplacement
+            nom = f"{a['reference']} — {a['designation']} {a['dimension']}".strip()
+            if self.inv["statut"] != "en_cours" or not messagebox.askyesno(
+                    "Article absent de cet emplacement",
+                    f"« {nom} » n'est pas sur la fiche : selon le stock, il n'est pas dans « {self.inv['depot']} ».\n\n"
+                    f"Il se trouve dans : {self.base.ou_se_trouve(a['id'])}.\n\n"
+                    f"Est-il VRAIMENT ici, physiquement ? Oui = l'ajouter au comptage de « {self.inv['depot']} ».",
+                    icon="warning", default="no", parent=self):
+                self.recherche.set("")
+                self.e_rech.focus_set()
+                return "break"
+            self.base.ajouter_a_inventaire(self.inv_id, a["id"])
+        if a:
             self.recherche.set("")
             self.actualiser()
             self.tableau.selectionner(a["id"])
             self._selection()
-        elif self.lignes:
-            self.actualiser()
+        else:
+            self.actualiser()  # recherche par nom : on prend le premier article trouvé, s'il y en a un
+            if not self.lignes:
+                raise ValueError(f"Aucun article de cette fiche ne correspond à « {code} ».")
             self.tableau.selectionner(self.lignes[0]["article_id"])
             self._selection()
         self.e_qte.focus_set()
