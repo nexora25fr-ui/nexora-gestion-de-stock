@@ -23,7 +23,7 @@ déplacé, ce qui manque. Il s'installe sur votre PC Windows, fonctionne sans co
 <div class="bande"><h3>Conçu contre les pertes et les vols</h3><ul>
  <li>Chaque employé a son compte, et chaque opération porte son nom, sa date et son heure.</li>
  <li>Rien ne s'efface : une erreur s'annule par le directeur, avec un motif, et reste visible.</li>
- <li>Le magasinier saisit les mouvements sans voir les prix ni la valeur du stock.</li>
+ <li>Le magasinier saisit les mouvements sans voir les prix d'achat ni la valeur du stock.</li>
  <li>L'inventaire se compte « à l'aveugle » : les écarts apparaissent, chiffrés en FCFA.</li></ul></div>
 <div style="margin-top:6mm"><div class="sur">Pour qui ?</div><div class="pourqui">
 <span>Quincailleries et matériaux de construction</span><span>Plomberie et sanitaire</span><span>Grossistes et négoce</span>

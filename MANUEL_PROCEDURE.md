@@ -100,7 +100,7 @@ Les données du client sont dans `C:\Users\<nom>\NEXORA Stock\stock.db`. Les sau
 
 **Faire une démonstration à un prospect** (avec la présentation NEXORA Stock) :
 - Menu Démarrer › **NEXORA Stock - Démonstration** (ou `Demo_NEXORA_Stock.bat` sur le PC de NEXORA, ou `NEXORA-Stock.exe --demo`).
-- Connexion : identifiant **directeur**, mot de passe **demo2026**. Autres comptes pour montrer les droits : **gestion**, **magasin** (ne voit aucun prix), **compta** (lecture seule).
+- Connexion : identifiant **directeur**, mot de passe **demo2026**. Autres comptes pour montrer les droits : **gestion**, **magasin** (voit les quantités et le prix de vente, mais ni les prix d'achat, ni le coût moyen, ni la valeur du stock), **compta** (lecture seule).
 - Une quincaillerie **fictive** est recréée à chaque lancement : 5 magasins, 5 dépôts, 49 articles, environ 900 bons sur trois mois qui finissent aujourd'hui, des alertes, des articles dormants, un bon annulé, un inventaire validé et un en cours. On peut tout essayer devant le client : rien n'est gardé.
 - Les vraies données (`NEXORA Stock`) ne sont jamais touchées : la démo vit dans `NEXORA Stock DEMO`. Elle reste soumise à la licence du PC (essai de 14 jours ou licence achetée).
 

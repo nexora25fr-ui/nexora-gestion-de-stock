@@ -20,7 +20,7 @@ Il fait partie de la gamme NEXORA : même technologie, même habillage et même 
 | Alertes | Articles à commander par fournisseur, quantité suggérée d'après les ventes réelles, ruptures, articles dormants |
 | Rapports | Stock valorisé, stock par emplacement, stock à une date, mouvements, sorties par article, achats par fournisseur, valeur par emplacement. Ils couvrent tous les magasins et dépôts, quel que soit leur nombre, et rappellent leurs critères (emplacement, famille). Un contrôle croisé automatique les compare à un calcul indépendant. Impression, PDF ou vrai fichier Excel (.xlsx) |
 | Import | Fichier Excel (.xlsx) ou CSV lus directement, colonnes reconnues par leur nom. Une simple liste peut aussi être collée |
-| Sécurité | 4 rôles (directeur, gestionnaire, magasinier sans les prix, consultation). Journal des actions et mouvements scellés (toute modification de la base hors logiciel est détectée), code de secours, code maître de l'éditeur |
+| Sécurité | 4 rôles (directeur, gestionnaire, magasinier sans les prix d'achat ni la valeur du stock, consultation). Journal des actions et mouvements scellés (toute modification de la base hors logiciel est détectée), code de secours, code maître de l'éditeur |
 | Licence | Essai de 14 jours, puis lecture seule. Licence perpétuelle liée au PC, signée Ed25519, sans Internet |
 | Sauvegardes | Enregistrement immédiat de chaque opération, brouillon des bons en cours de saisie (coupures de courant), copie automatique toutes les 30 minutes et à la fermeture, second dossier possible (clé USB), restauration contrôlée |
 
