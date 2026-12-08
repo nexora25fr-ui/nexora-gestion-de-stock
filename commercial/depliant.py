@@ -14,6 +14,7 @@ from _commun import LOGO
 ICI = os.path.dirname(os.path.abspath(__file__))
 WHATSAPP = "+229 01 96 39 44 14"
 TEL = "+229 01 40 13 57 14"
+EMAIL = "nexora25fr@gmail.com"
 ADRESSE = "Ab-Calavi, Tokan (Bénin)"
 RCCM, IFU = "RB/ABC/25 A 129410", "0202214085796"
 
@@ -133,24 +134,24 @@ h2 { font-family: 'Space Grotesk', Arial, sans-serif; font-size: 17pt; line-heig
 .essai p { font-size: 7.6pt; color: #cfe3da; margin-top: 1.2mm; }
 
 /* dos : contact */
-.qr-carte { margin-top: 5mm; background: #fff; border-radius: 3mm; border: .3mm solid #d7e6df; padding: 4mm; display: flex; gap: 4mm; align-items: center; }
-.qr-carte .qr { flex: 0 0 31mm; height: 31mm; }
-.qr-carte .qr svg { width: 31mm; height: 31mm; display: block; }
+.qr-carte { margin-top: 4mm; background: #fff; border-radius: 3mm; border: .3mm solid #d7e6df; padding: 3.2mm 4mm; display: flex; gap: 4mm; align-items: center; }
+.qr-carte .qr { flex: 0 0 28mm; height: 28mm; }
+.qr-carte .qr svg { width: 28mm; height: 28mm; display: block; }
 .qr-carte b { display: block; font-size: 9.2pt; color: #04251e; line-height: 1.25; }
 .qr-carte span { font-size: 7.6pt; color: #46655b; display: block; margin-top: 1mm; }
-.coord { margin-top: 4.5mm; display: flex; flex-direction: column; gap: 1.6mm; }
+.coord { margin-top: 4mm; display: flex; flex-direction: column; gap: 1.3mm; }
 .coord .wa { font-family: 'Space Grotesk', Arial, sans-serif; font-size: 16pt; font-weight: 700; color: #04251e; }
 .coord .wa small { display: block; font-family: 'Inter', Arial, sans-serif; font-size: 7pt; letter-spacing: 2px; font-weight: 700; color: #0b6b52; }
 .coord div { font-size: 8.6pt; color: #33514a; }
-.etapes { margin-top: 5mm; display: flex; flex-direction: column; gap: 2mm; }
+.etapes { margin-top: 5mm; display: flex; flex-direction: column; gap: 1.5mm; }
 .etape { display: flex; gap: 2.8mm; align-items: center; }
 .etape .n { flex: 0 0 6.2mm; height: 6.2mm; border-radius: 50%; background: #d9a73a; color: #04251e; font-weight: 800; font-size: 8.4pt;
             display: flex; align-items: center; justify-content: center; }
 .etape div { font-size: 8.2pt; color: #14302a; line-height: 1.25; }
 .etape div span { color: #5b6f68; font-size: 7.4pt; }
-.engagements { margin-top: auto; background: #fff; border: .3mm solid #d7e6df; border-radius: 2.5mm; padding: 3.2mm 3.6mm; display: flex; flex-direction: column; gap: 1.6mm; font-size: 8pt; color: #14302a; }
+.engagements { margin-top: auto; margin-bottom: 3mm; background: #fff; border: .3mm solid #d7e6df; border-radius: 2.5mm; padding: 3.2mm 3.6mm; display: flex; flex-direction: column; gap: 1.6mm; font-size: 8pt; color: #14302a; }
 .engagements div { display: flex; gap: 1.8mm; align-items: center; }
-.signature { margin-top: 4mm; display: flex; align-items: center; gap: 2.6mm; border-top: .4mm solid #cfe3da; padding-top: 3mm; }
+.signature { margin-top: auto; display: flex; align-items: center; gap: 2.6mm; border-top: .4mm solid #cfe3da; padding-top: 3mm; }
 .signature .t { font-size: 7pt; color: #5b6f68; line-height: 1.35; }
 .signature .t b { color: #04251e; font-size: 8.4pt; }
 
@@ -201,9 +202,10 @@ def page_exterieure():
       <div class="coord">
         <div class="wa"><small>WHATSAPP</small>{WHATSAPP}</div>
         <div>Téléphone : <b>{TEL}</b></div>
+        <div>E-mail : <b>{EMAIL}</b></div>
         <div>{ADRESSE}</div>
       </div>
-      <div class="sur" style="margin-top:6mm">Comment ça se passe ?</div>
+      <div class="sur" style="margin-top:4.5mm">Comment ça se passe ?</div>
       <div class="etapes" style="margin-top:0">{etapes_html}</div>
       <div class="engagements"><div class="sur" style="margin-bottom:2mm">Nos engagements</div>
         <div>{icone(I['coche'], 3.6, '#0b6b52', 2.6)} Installation et formation sur place : Abomey-Calavi, Cotonou et environs</div>
