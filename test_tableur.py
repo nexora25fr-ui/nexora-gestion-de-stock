@@ -3,6 +3,7 @@ import os
 import shutil
 import tempfile
 import unittest
+import zipfile
 
 import db
 import tableur
@@ -35,9 +36,29 @@ class TestTableur(unittest.TestCase):
         self.assertEqual(lignes[1]["stock"], "2.5")
         self.assertEqual(lignes[2], {"reference": "X", "designation": "espaces"})
 
-    def test_modele_reimportable(self):
-        c = self.chemin("modele.xlsx")
+    def test_modele_vide_puis_rempli(self):
+        """Le modèle à remplir n'importe jamais ses exemples : la 1re feuille est vide, les exemples sont à part."""
+        c = self.chemin("modele_vide.xlsx")
         tableur.ecrire_modele(c, "article")
+        table = tableur.lire_tableau(c)
+        self.assertEqual(table, [tableur.COLONNES_MODELE_ARTICLES])
+        with zipfile.ZipFile(c) as z:
+            classeur = z.read("xl/workbook.xml").decode("utf-8")
+        self.assertIn("Mode d&apos;emploi", classeur.replace("'", "&apos;"))
+        self.assertIn('name="Exemples"', classeur)
+        with zipfile.ZipFile(c) as z:  # Référence, Dimension (3/4 ne devient pas une date) et Code-barres au format Texte
+            feuille = z.read("xl/worksheets/sheet1.xml").decode("utf-8")
+        self.assertEqual(feuille.count('style="7"'), 3)
+        for genre, colonnes in (("article", tableur.COLONNES_MODELE_ARTICLES), ("fournisseur", tableur.COLONNES_MODELE_FOURNISSEURS)):
+            v = self.chemin(f"vide_{genre}.csv")
+            tableur.ecrire_modele(v, genre)
+            self.assertEqual(tableur.lire_tableau(v), [colonnes])
+
+    def test_modele_reimportable(self):
+        # le client remplit la feuille du modèle (ici avec les exemples) : tout est importé
+        c = self.chemin("modele.xlsx")
+        tableur.ecrire_xlsx(c, {"nom": "Articles", "entetes": tableur.COLONNES_MODELE_ARTICLES, "lignes": tableur.EXEMPLES_ARTICLES,
+                                "formats": {j: "texte" for j in range(len(tableur.COLONNES_MODELE_ARTICLES))}})
         lignes, colonnes, _ = tableur.reconnaitre(tableur.lire_tableau(c), tableur.MAP_ARTICLES)
         self.assertEqual(len(lignes), len(tableur.EXEMPLES_ARTICLES))
         self.assertEqual(lignes[1]["colis_qte"], "50")

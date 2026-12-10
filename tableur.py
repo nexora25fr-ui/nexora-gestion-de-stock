@@ -320,7 +320,7 @@ STYLES = """<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <borders count="2"><border><left/><right/><top/><bottom/><diagonal/></border>
 <border><left/><right/><top/><bottom style="thin"><color rgb="FF9CC2B4"/></bottom><diagonal/></border></borders>
 <cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs>
-<cellXfs count="7">
+<cellXfs count="8">
 <xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/>
 <xf numFmtId="0" fontId="1" fillId="2" borderId="0" xfId="0" applyFont="1" applyFill="1"><alignment wrapText="1" vertical="center"/></xf>
 <xf numFmtId="164" fontId="0" fillId="0" borderId="1" xfId="0" applyNumberFormat="1" applyBorder="1"/>
@@ -328,6 +328,7 @@ STYLES = """<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <xf numFmtId="0" fontId="2" fillId="0" borderId="0" xfId="0" applyFont="1"/>
 <xf numFmtId="0" fontId="3" fillId="0" borderId="0" xfId="0" applyFont="1"/>
 <xf numFmtId="0" fontId="0" fillId="0" borderId="1" xfId="0" applyBorder="1"/>
+<xf numFmtId="49" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/>
 </cellXfs>
 <cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles>
 </styleSheet>"""
@@ -355,8 +356,10 @@ def _cellule(ref, valeur, quantite=False):
     return f'<c r="{ref}" t="inlineStr" s="6"><is><t{espace}>{texte}</t></is></c>'
 
 
-def _feuille_xml(entetes, lignes, titres=(), formats=None):
-    """formats : {index de colonne: 'montant' | 'quantite' | 'texte'} (montant par défaut pour les nombres)."""
+def _feuille_xml(entetes, lignes, titres=(), formats=None, largeurs_min=None, colonnes_texte=()):
+    """formats : {index de colonne: 'montant' | 'quantite' | 'texte'} (montant par défaut pour les nombres).
+    largeurs_min : largeurs minimales des colonnes (en caractères), pour une feuille vide à remplir.
+    colonnes_texte : colonnes au format Texte dans Excel (ce qu'on y tape reste tel quel : IFU, téléphone 01…, 3/4)."""
     formats = formats or {}
     xml = []
     n = 0
@@ -372,6 +375,9 @@ def _feuille_xml(entetes, lignes, titres=(), formats=None):
     xml.append(f'<row r="{n}" ht="30" customHeight="1">' + "".join(
         f'<c r="{_nom_col(j)}{n}" t="inlineStr" s="1"><is><t>{escape(str(e))}</t></is></c>' for j, e in enumerate(entetes)) + "</row>")
     largeurs = [max(8, min(60, len(str(e)) + 2)) for e in entetes]
+    for j, w in enumerate(largeurs_min or ()):
+        if j < len(largeurs):
+            largeurs[j] = max(largeurs[j], w)
     for ligne in lignes:
         n += 1
         cells = []
@@ -384,7 +390,8 @@ def _feuille_xml(entetes, lignes, titres=(), formats=None):
                 largeurs[j] = max(largeurs[j], min(60, len(str(v if v is not None else "")) + 2))
         xml.append(f'<row r="{n}">' + "".join(cells) + "</row>")
     derniere_col = _nom_col(max(len(entetes) - 1, 0))
-    cols = "".join(f'<col min="{j + 1}" max="{j + 1}" width="{w}" customWidth="1"/>' for j, w in enumerate(largeurs))
+    cols = "".join(f'<col min="{j + 1}" max="{j + 1}" width="{w}" customWidth="1"' + (' style="7"' if j in colonnes_texte else '') + '/>'
+                   for j, w in enumerate(largeurs))
     return (
         '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
         '<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" '
@@ -416,10 +423,10 @@ def ecrire_xlsx(chemin, feuilles):
     deja, noms, xmls, filtres = set(), [], [], []
     for i, f in enumerate(feuilles):
         nom = _nom_feuille(f.get("nom", f"Feuille {i + 1}"), deja)
-        xml, entete, fin, derniere = _feuille_xml(f["entetes"], f["lignes"], f.get("titres", ()), f.get("formats"))
+        xml, entete, fin, derniere = _feuille_xml(f["entetes"], f["lignes"], f.get("titres", ()), f.get("formats"), f.get("largeurs"), f.get("colonnes_texte", ()))
         noms.append(nom)
         xmls.append(xml)
-        filtres.append((i, f"'{nom}'!$A${entete}:${derniere}${max(fin, entete)}"))
+        filtres.append((i, f"'{nom.replace(chr(39), chr(39) * 2)}'!$A${entete}:${derniere}${max(fin, entete)}"))  # « ' » doublée
     types = "".join(f'<Override PartName="/xl/worksheets/sheet{i + 1}.xml" '
                     'ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>' for i in range(len(xmls)))
     contenu = {
@@ -457,20 +464,70 @@ def ecrire_xlsx(chemin, feuilles):
     return chemin
 
 
+# Mode d'emploi des modèles : (colonne, obligatoire, ce qu'il faut écrire, exemple)
+AIDE_ARTICLES = [
+    ("Référence", "Non", "Votre code article. Laissée vide, le logiciel en crée une (ART-00001…).", "PVC-P-32"),
+    ("Désignation", "OUI", "Le nom de l'article.", "Tube PVC pression"),
+    ("Famille", "Non", "Le rayon ou la catégorie. Créée si elle n'existe pas encore.", "Tuyauterie PVC"),
+    ("Sous-famille", "Non", "Une subdivision de la famille.", "Tubes PVC pression"),
+    ("Marque", "Non", "La marque ou le fabricant.", ""),
+    ("Dimension / diamètre", "Non", "Taille, diamètre, longueur, épaisseur…", "Ø 32 PN10"),
+    ("Unité", "Non", "Comment l'article se compte : pièce, barre, rouleau, sac, m3, kg, litre… Vide = pièce.", "barre"),
+    ("Colis (carton, palette…)", "Non", "Le conditionnement, si l'article se vend aussi par colis.", "carton"),
+    ("Quantité par colis", "Non", "Combien d'unités dans un colis (nombre entier).", "50"),
+    ("Code-barres", "Non", "Pour la douchette (lecteur de code-barres).", ""),
+    ("Stock minimum", "Non", "En dessous de ce nombre, l'article passe en alerte.", "20"),
+    ("Prix d'achat", "Non", "Prix d'achat d'UNE unité, en FCFA, chiffres seuls.", "2500"),
+    ("Prix de vente", "Non", "Prix de vente d'UNE unité, en FCFA, chiffres seuls.", "3000"),
+    ("Fournisseur", "Non", "Le fournisseur habituel. Créé s'il n'existe pas encore.", "Grossiste Cotonou"),
+    ("Stock initial", "Non", "La quantité en stock aujourd'hui. À l'import, vous choisissez le magasin ou dépôt qui la reçoit.", "150"),
+]
+CONSIGNES_ARTICLES = [
+    "Remplissez la feuille « Articles » : une ligne par article, sans ligne vide au-dessus.",
+    "Ne modifiez pas les titres de la 1re ligne. Les colonnes inutiles peuvent rester vides.",
+    "Stock réparti entre plusieurs magasins et dépôts : à la place de « Stock initial », ajoutez une colonne par "
+    "emplacement, avec son code comme titre (M1, M2, D1…) ou son nom.",
+    "Puis, dans NEXORA Stock : Articles et stock › Excel › Importer un fichier Excel…",
+    "La feuille « Exemples » montre des lignes déjà remplies : elle n'est jamais importée.",
+]
+AIDE_FOURNISSEURS = [
+    ("Nom", "OUI", "Le nom du fournisseur ou de la société.", "Grossiste Cotonou"),
+    ("Téléphone", "Non", "Un ou plusieurs numéros.", "+229 01 97 00 00 00"),
+    ("E-mail", "Non", "", ""),
+    ("Adresse", "Non", "Ville, quartier…", "Dantokpa, Cotonou"),
+    ("IFU", "Non", "Numéro d'identifiant fiscal.", ""),
+    ("Note", "Non", "Toute remarque utile.", ""),
+]
+CONSIGNES_FOURNISSEURS = [
+    "Remplissez la feuille « Fournisseurs » : une ligne par fournisseur, sans ligne vide au-dessus.",
+    "Ne modifiez pas les titres de la 1re ligne. Un nom déjà enregistré est ignoré.",
+    "Puis, dans NEXORA Stock : Fournisseurs › Importer Excel.",
+]
+
+
 def ecrire_modele(chemin, genre):
-    """Modèle d'import à remplir dans Excel (.xlsx), avec des exemples."""
+    """Modèle d'import à remplir dans Excel (.xlsx). La 1re feuille, celle qui est importée, est VIDE : les exemples sont
+    sur une feuille à part (jamais importée), avec le mode d'emploi. En .csv : l'en-tête seul."""
     if genre == "fournisseur":
-        entetes, lignes = COLONNES_MODELE_FOURNISSEURS, EXEMPLES_FOURNISSEURS
+        nom, entetes, exemples, aide, consignes = ("Fournisseurs", COLONNES_MODELE_FOURNISSEURS, EXEMPLES_FOURNISSEURS,
+                                                   AIDE_FOURNISSEURS, CONSIGNES_FOURNISSEURS)
+        largeurs, en_texte = [28, 22, 26, 26, 16, 30], (1, 4)  # téléphone, IFU
     else:
-        entetes, lignes = COLONNES_MODELE_ARTICLES, EXEMPLES_ARTICLES
+        nom, entetes, exemples, aide, consignes = ("Articles", COLONNES_MODELE_ARTICLES, EXEMPLES_ARTICLES,
+                                                   AIDE_ARTICLES, CONSIGNES_ARTICLES)
+        largeurs, en_texte = [14, 34, 20, 20, 12, 18, 10, 14, 10, 16, 10, 12, 12, 20, 12], (0, 5, 9)  # référence, dimension, code-barres
     if chemin.lower().endswith(".csv"):
         with open(chemin, "w", encoding="utf-8-sig", newline="") as f:
-            w = csv.writer(f, delimiter=";")
-            w.writerow(entetes)
-            w.writerows(lignes)
+            csv.writer(f, delimiter=";").writerow(entetes)
         return chemin
-    return ecrire_xlsx(chemin, {"nom": "Articles" if genre != "fournisseur" else "Fournisseurs", "entetes": entetes,
-                                "lignes": lignes, "formats": {j: "texte" for j in range(len(entetes))}})
+    texte = {j: "texte" for j in range(len(entetes))}
+    return ecrire_xlsx(chemin, [
+        {"nom": nom, "entetes": entetes, "lignes": [], "formats": texte, "largeurs": largeurs, "colonnes_texte": en_texte},
+        {"nom": "Mode d'emploi", "titres": [f"Comment remplir la feuille « {nom} »"] + consignes,
+         "entetes": ["Colonne", "Obligatoire ?", "Ce qu'il faut écrire", "Exemple"], "lignes": [list(a) for a in aide],
+         "formats": {j: "texte" for j in range(4)}},
+        {"nom": "Exemples", "entetes": entetes, "lignes": exemples, "formats": texte},
+    ])
 
 
 _completer_correspondances()

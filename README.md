@@ -38,6 +38,7 @@ Il fait partie de la gamme NEXORA : même technologie, même habillage et même 
 | `droits.py`, `theme.py` | Rôles et droits ; habillage NEXORA |
 | `emetteur_licences_stock.py`, `Licences_Stock.bat` | **Outil de l'éditeur**, à garder sur la clé USB |
 | `Construire_exe.bat`, `Fabriquer_installateur.bat`, `installateur.iss` | Fabrication du programme et de l'installateur |
+| `modeles_import/` | Modèles Excel vides à faire remplir par le client : articles et fournisseurs (feuille à remplir, mode d'emploi, exemples). Les mêmes que le bouton « Modèle » du logiciel |
 | `demo.py`, `Demo_NEXORA_Stock.bat` | **Démonstration** : quincaillerie fictive (5 magasins, 5 dépôts, 3 mois d'activité), recréée à chaque lancement dans « NEXORA Stock DEMO », sous la licence du PC. `NEXORA-Stock.exe --demo`, ou le raccourci « NEXORA Stock - Démonstration » du menu Démarrer |
 | `.github/workflows/installateur-windows.yml` | Fabrication automatique de l'installateur sur GitHub (onglet Actions) |
 | `manuel_utilisation.html`, `Manuel_utilisation_NEXORA_Stock.pdf` | Manuel du client (installé avec le logiciel) |
