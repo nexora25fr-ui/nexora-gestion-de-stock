@@ -9,7 +9,7 @@ from html import escape as esc
 
 from db import GENRES_DEPOT, date_fr, fmt, fmt_qte
 
-VERSION = "1.0.0"
+VERSION = "1.1.0"
 
 CSS = """
 @page { size: A4 %(orientation)s; margin: 12mm 10mm; }
@@ -157,6 +157,21 @@ def html_bon(bon, entreprise, devise="FCFA", utilisateur=""):
 <div class="signatures">{''.join(f'<div>{s}</div>' for s in signatures)}</div>"""
     sous = f"{esc(bon['motif_libelle'])}<br>Date : <b>{date_fr(bon['date'])}</b> · Saisi par {esc(bon['utilisateur'] or '—')}"
     return page(bon["titre"], corps, entreprise, utilisateur, numero=bon["numero"], sous_titre=sous)
+
+
+# --------------------------------------------------------------------- espace NEXORA : fiche d'intervention
+def html_fiche_intervention(donnees):
+    """Fiche d'intervention de maintenance, à laisser au client (deux signatures). donnees : Base.admin_intervention()."""
+    m, ent = donnees["intervention"], donnees["entreprise"]
+    actions = "<br>".join(esc(l) for l in (m.get("actions") or "").splitlines())
+    lignes = [("Client", esc(ent.get("nom") or "")), ("Logiciel", f"NEXORA Gestion de stock — version {esc(donnees.get('version', ''))}"),
+              ("Licence", f"{esc(donnees.get('licence', ''))} — code du PC {esc(donnees.get('code_pc', ''))}"),
+              ("Date", date_fr(m["date"])), ("Nature", esc(m.get("nature", ""))), ("Intervenant", esc(m.get("intervenant", ""))),
+              ("Travaux effectués", actions), ("Prochaine visite", date_fr(m["prochaine"]) if m.get("prochaine") else "—")]
+    corps = ("<table><tbody>" + "".join(f"<tr><td style='width:28%'><b>{t}</b></td><td>{v}</td></tr>" for t, v in lignes) +
+             "</tbody></table><div class='signatures'><div>Pour le client (nom, signature)</div>"
+             "<div>Pour NEXORA (nom, signature)</div></div>")
+    return page("FICHE D'INTERVENTION NEXORA", corps, ent, numero=f"N° {m['id']}", sous_titre="Maintenance du logiciel")
 
 
 # --------------------------------------------------------------------- tableaux génériques

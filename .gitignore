@@ -2,6 +2,8 @@
 cle_privee_EDITEUR.txt
 licences_emises*.csv
 resets_emis*.csv
+codes_admin_emis*.csv
+codes_du_jour_*.txt
 *.db
 *.db-journal
 *.db-wal

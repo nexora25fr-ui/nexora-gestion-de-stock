@@ -17,7 +17,7 @@ def couverture(titre, sous_titre, mention=""):
 <div class="cv-produit">G E S T I O N &nbsp; D E &nbsp; S T O C K</div></div>
 <div class="cv-titre">{titre}</div><div class="cv-sous">{sous_titre}</div>
 {f'<div class="cv-mention">{mention}</div>' if mention else ''}
-<div class="cv-bas">Version 1.0.0 · décembre 2026<br>{CONTACT}</div></section>"""
+<div class="cv-bas">Version 1.1.0 · décembre 2026<br>{CONTACT}</div></section>"""
 
 
 CSS_COUVERTURE = """

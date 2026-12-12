@@ -10,7 +10,10 @@ Repris de NEXORA Gestion commerciale (même clé d'éditeur, même code PC), ave
   Le logiciel ne contient que la clé PUBLIQUE : il peut vérifier une licence, jamais en fabriquer.
 - L'état de l'essai est écrit à plusieurs endroits, signé (HMAC lié au PC) : effacer un seul fichier ne relance pas l'essai.
   Une date de PC reculée est détectée. Aucune protection hors ligne n'est absolue : elle décourage l'usage ordinaire.
-- NEXORA Stock fonctionne sur un seul PC : c'est lui qui porte l'essai et la licence."""
+- NEXORA Stock fonctionne sur un seul PC : c'est lui qui porte l'essai et la licence.
+- Espace NEXORA (1.1.0) : ouvert par un CODE D'ACCÈS DU JOUR (préfixe signé « NSA »), fabriqué par l'outil de l'éditeur pour
+  CE PC et CE jour (date du calendrier du PC). Le logiciel ne garde aucun secret : il vérifie la signature avec la clé publique.
+  Un code de la Gestion commerciale (« NXA ») n'ouvre pas l'espace NEXORA Stock, et inversement."""
 import base64
 import binascii
 import hashlib
@@ -23,7 +26,7 @@ import time
 
 import ed25519
 
-VERSION = "1.0.0"
+VERSION = "1.1.0"
 DUREE_ESSAI_JOURS = 14
 # Clé publique de l'éditeur (64 caractères hexadécimaux) : elle vérifie les licences, elle ne peut pas en fabriquer.
 # Depuis la 1.9.9 elle est EMBARQUÉE ici, dans le programme même, et non plus seulement dans le fichier cle_editeur.py :
@@ -38,6 +41,7 @@ except ImportError:
 CLE_PUBLIQUE_HEX = CLE_PUBLIQUE_EMBARQUEE or _CLE_FICHIER
 MAGIE = b"NS2"  # licences NEXORA Stock avec l'offre (la Gestion commerciale utilise b"NX1")
 MAGIE_SANS_OFFRE = b"NS1"  # toutes premières clés de test, sans offre : acceptées, tous les emplacements
+MAGIE_ADMIN = b"NSA"  # code d'accès du jour à l'espace NEXORA (la Gestion commerciale utilise b"NXA")
 # Offres : code -> (nom, nombre d'emplacements compris). Multi-sites peut en compter davantage (emplacements supplémentaires).
 OFFRES = {"B": ("Boutique", 2), "P": ("Pro", 5), "M": ("Multi-sites", 12)}
 EMPLACEMENTS_MAX = 50
@@ -161,7 +165,9 @@ def lire_cle(cle, octets_pc, publique=None):
         brut = base64.b32decode(texte + "=" * (-len(texte) % 8))
     except (binascii.Error, ValueError):
         raise ValueError("Clé de licence illisible : recopiez-la en entier, sans espace ajouté.") from None
-    if brut.startswith(b"NX1"):
+    if brut.startswith(MAGIE_ADMIN) or brut.startswith(MAGIE_RESET):
+        raise ValueError("Ce code n'est pas une clé de licence (c'est un code d'accès NEXORA ou un code de réinitialisation).")
+    if brut.startswith(b"NX"):
         raise ValueError("Cette clé est une licence de NEXORA Gestion commerciale : elle n'active pas NEXORA Stock. "
                          "Demandez à NEXORA une licence NEXORA Stock pour ce PC.")
     if len(brut) < 3 + 8 + 3 + 1 + 64 or not (brut.startswith(MAGIE) or brut.startswith(MAGIE_SANS_OFFRE)):
@@ -184,6 +190,55 @@ def lire_cle(cle, octets_pc, publique=None):
         raise ValueError("Cette licence a été établie pour un autre PC. Pour changer de PC, contactez NEXORA.")
     return {"client": charge[debut_nom:debut_nom + n].decode("utf-8", "replace"), "jour": int.from_bytes(charge[11:14], "big"),
             "offre": offre, "offre_nom": offre_nom, "emplacements": emplacements}
+
+
+# ---------------------------------------------------------------- code d'accès du jour (espace NEXORA)
+def jour_local(date=None):
+    """Numéro du jour (calendrier du PC) : jours écoulés depuis le 1er janvier 1970."""
+    import datetime
+    date = date or datetime.date.today()
+    return date.toordinal() - datetime.date(1970, 1, 1).toordinal()
+
+
+def date_du_jour_local(numero):
+    import datetime
+    return datetime.date.fromordinal(datetime.date(1970, 1, 1).toordinal() + numero)
+
+
+def fabriquer_code_admin(secret, octets_pc, date=None):
+    """(Outil éditeur) Code d'accès à l'espace NEXORA Stock, valable pour CE PC et CE jour seulement (date du calendrier du PC)."""
+    charge = MAGIE_ADMIN + octets_pc + jour_local(date).to_bytes(3, "big")
+    brut = charge + ed25519.signer(secret, charge)
+    texte = base64.b32encode(brut).decode("ascii").rstrip("=")
+    return "-".join(texte[i:i + 6] for i in range(0, len(texte), 6))
+
+
+def lire_code_admin(code, octets_pc, publique=None, aujourd_hui=None):
+    """Vérifie un code d'accès du jour ; retourne {'jour', 'date'} ou lève ValueError (message clair)."""
+    publique = publique if publique is not None else (bytes.fromhex(CLE_PUBLIQUE_HEX) if CLE_PUBLIQUE_HEX else b"")
+    if not publique:
+        raise ValueError("Ce logiciel n'est pas configuré pour l'espace NEXORA (clé de l'éditeur absente).")
+    texte = "".join(c for c in (code or "").upper() if c.isalnum())
+    try:
+        brut = base64.b32decode(texte + "=" * (-len(texte) % 8))
+    except (binascii.Error, ValueError):
+        raise ValueError("Code d'accès illisible : recopiez-le en entier.") from None
+    if brut.startswith(b"NXA"):
+        raise ValueError("Ce code d'accès est celui de NEXORA Gestion commerciale : il n'ouvre pas NEXORA Stock. "
+                         "Fabriquez le code du jour avec l'outil NEXORA Stock (Licences_Stock.bat).")
+    if len(brut) != 3 + 8 + 3 + 64 or not brut.startswith(MAGIE_ADMIN):
+        raise ValueError("Code d'accès NEXORA invalide.")
+    charge, signature = brut[:-64], brut[-64:]
+    if not ed25519.verifier(publique, charge, signature):
+        raise ValueError("Code d'accès NEXORA invalide (signature non reconnue).")
+    if charge[3:11] != octets_pc:
+        raise ValueError("Ce code d'accès a été établi pour un autre PC.")
+    jour = int.from_bytes(charge[11:14], "big")
+    aujourd_hui = jour_local() if aujourd_hui is None else aujourd_hui
+    if jour != aujourd_hui:
+        quand = date_du_jour_local(jour).strftime("%d/%m/%Y")
+        raise ValueError(f"Ce code d'accès est valable le {quand} seulement (vérifiez aussi la date de ce PC).")
+    return {"jour": jour, "date": date_du_jour_local(jour).isoformat()}
 
 
 # ---------------------------------------------------------------- stockage redondant
@@ -377,6 +432,14 @@ class Licence:
     def verifier_reset(self, code):
         """Vérifie un code de réinitialisation maître pour CE PC (lève ValueError sinon)."""
         return lire_reset(code, self.octets_pc, self.publique)
+
+    def verifier_code_admin(self, code):
+        """Vérifie le code d'accès du jour à l'espace NEXORA pour CE PC et la date du jour de CE PC (ValueError sinon)."""
+        return lire_code_admin(code, self.octets_pc, self.publique, jour_local(self._date_du_jour()))
+
+    def _date_du_jour(self):
+        import datetime
+        return datetime.date.fromtimestamp(self.maintenant())
 
     def activer(self, cle):
         info = lire_cle(cle, self.octets_pc, self.publique)  # ValueError si invalide

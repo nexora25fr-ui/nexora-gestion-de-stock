@@ -2,7 +2,7 @@
 Sert à signer les licences (outil éditeur, clé privée) et à les vérifier (logiciel, clé publique seulement)."""
 import hashlib
 
-VERSION = "1.0.0"
+VERSION = "1.1.0"
 
 _p = 2 ** 255 - 19
 _q = 2 ** 252 + 27742317777372353535851937790883648493

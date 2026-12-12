@@ -7,6 +7,9 @@ Principes :
 - Chaque action est signée (utilisateur, date et heure) dans le journal.
 - Les montants sont en francs (FCFA par défaut) ; les quantités acceptent des décimales seulement si l'unité le permet
   (tonne, m³, kg…), jamais pour une pièce, une barre ou un sac.
+- Espace NEXORA (1.1.0) : réservé à l'éditeur, ouvert par le code d'accès du jour (signé pour CE PC et CE jour). On y règle
+  les droits des rôles et les rôles personnalisés, l'identité légale (verrouillée pour le directeur une fois la licence
+  activée), la clé de licence ; on y lit le journal technique et on tient le carnet de maintenance.
 """
 import datetime
 import hashlib
@@ -16,12 +19,13 @@ import math
 import os
 import re
 import sqlite3
+import time
 import unicodedata
 
 import droits
 import licence as licence_module
 
-VERSION = "1.0.0"
+VERSION = "1.1.0"
 NOM_LOGICIEL = "NEXORA - GESTION DE STOCK"
 CODE_LOGICIEL = "NEXORA-STOCK"
 DEVISE_DEFAUT = "FCFA"
@@ -39,6 +43,15 @@ CHAMPS_ENTREPRISE = [
     ("pied_page", "Mention en bas des documents"),
 ]
 OPTIONS_DEFAUT = {"devise": DEVISE_DEFAUT, "stock_negatif": "0", "jours_dormant": "90", "dossier_sauvegarde_2": ""}
+# Identité légale : une fois la licence activée, seul NEXORA la modifie (espace NEXORA) ; le directeur peut seulement remplir
+# un champ encore vide. Le reste (activité, adresse, téléphone, e-mail, mention en bas des documents) reste au directeur.
+IDENTITE_VERROUILLEE = ("nom", "ifu", "rccm")
+NATURES_MAINTENANCE = ("Visite sur place", "Intervention à distance", "Mise à jour", "Formation", "Autre")
+# Méthodes de l'espace NEXORA : utilisables sans compte (le technicien n'a pas le mot de passe du directeur), mais chacune
+# exige le code d'accès du jour, signé par NEXORA pour CE PC.
+METHODES_ADMIN = {"admin_ouvrir", "admin_etat", "admin_roles", "admin_enregistrer_role", "admin_supprimer_role",
+                  "admin_retablir_role", "admin_identite", "admin_nouvelle_cle", "admin_journal_technique", "admin_maintenances",
+                  "admin_noter_maintenance", "admin_intervention"}
 
 GENRES = {"entree": "Entrée", "sortie": "Sortie", "transfert": "Transfert", "ajustement": "Ajustement d'inventaire"}
 MOTIFS = {
@@ -165,6 +178,11 @@ CREATE INDEX IF NOT EXISTS ix_mvt_bon ON mouvements(bon_id);
 CREATE TABLE IF NOT EXISTS brouillons (
     utilisateur TEXT NOT NULL, genre TEXT NOT NULL, contenu TEXT NOT NULL, maj TEXT NOT NULL,
     PRIMARY KEY (utilisateur, genre)) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS journal_technique (
+    id INTEGER PRIMARY KEY, horodatage TEXT NOT NULL, evenement TEXT NOT NULL, detail TEXT NOT NULL DEFAULT '');
+CREATE TABLE IF NOT EXISTS maintenance (
+    id INTEGER PRIMARY KEY, date TEXT NOT NULL, nature TEXT NOT NULL DEFAULT '', intervenant TEXT NOT NULL DEFAULT '',
+    actions TEXT NOT NULL DEFAULT '', prochaine TEXT NOT NULL DEFAULT '', saisi_le TEXT NOT NULL);
 """
 
 # Sceau : chaque ligne du journal et de l'historique des mouvements est scellée (empreinte chaînée à la ligne précédente).
@@ -279,6 +297,7 @@ class Base:
         self.user = None
         self.licence = licence  # None = pas de contrôle de licence (tests, scripts)
         self.exiger_connexion = exiger_connexion
+        self._cache_droits, self._cache_droits_a = None, 0.0
         self.cx = sqlite3.connect(chemin)
         self.cx.row_factory = sqlite3.Row
         self.cx.create_function("sa", 1, sans_accents, deterministic=True)
@@ -298,6 +317,10 @@ class Base:
                 self._poser("cree_le", maintenant())
             if not self._q("SELECT 1 FROM unites LIMIT 1"):
                 self.cx.executemany("INSERT INTO unites(code, nom, decimale) VALUES (?,?,?)", UNITES_DEFAUT)
+            ancienne = "" if nouvelle else self._lire("version")
+            if ancienne != VERSION:  # installation ou mise à jour : notée au journal technique (espace NEXORA)
+                self._journal_technique("Mise à jour du logiciel" if ancienne else "Base créée" if nouvelle else
+                                        "Première ouverture en 1.1", f"{ancienne} → {VERSION}" if ancienne else f"version {VERSION}")
             self._poser("version", VERSION)
         self._cle_sceau = hashlib.sha256(b"NEXORA-STOCK-sceau-v1|" + self._lire("cree_le").encode("utf-8")).digest()
         if not self._lire("integrite_depuis"):
@@ -322,11 +345,59 @@ class Base:
         r = self._un("SELECT valeur FROM parametres WHERE cle=?", (cle,))
         return r["valeur"] if r else defaut
 
+    # ================================================================ rôles (réglables par NEXORA)
+    def _param_json(self, cle, defaut):
+        try:
+            v = json.loads(self._lire(cle) or "null")
+        except ValueError:
+            return defaut
+        return v if isinstance(v, type(defaut)) else defaut
+
+    def _tables_roles(self):
+        """(libellés, droits) de tous les rôles : les 4 rôles prévus (droits éventuellement réglés par NEXORA) et les rôles
+        personnalisés créés par NEXORA. Le directeur garde toujours tous les droits (on ne peut pas s'enfermer dehors)."""
+        cfg = self._param_json("roles_config", {})
+        libelles = dict(droits.ROLES)
+        par_role = {r: set(d) for r, d in droits.DROITS.items()}
+        for r, liste in (cfg.get("modifies") or {}).items():
+            if r in par_role and r != "directeur" and isinstance(liste, list):
+                par_role[r] = set(liste) & set(droits.PERMISSIONS)
+        for code, info in (cfg.get("perso") or {}).items():
+            if code not in libelles and isinstance(info, dict):
+                libelles[code] = str(info.get("libelle") or code)
+                par_role[code] = set(info.get("droits") or ()) & set(droits.PERMISSIONS)
+        return libelles, par_role
+
+    def _contexte_droits(self):
+        t = time.monotonic()
+        if self._cache_droits is None or t - self._cache_droits_a > 30:
+            libelles, par_role = self._tables_roles()
+            self._cache_droits, self._cache_droits_a = {"libelles": libelles, "par_role": par_role}, t
+        return self._cache_droits
+
+    def _oublier_droits(self):
+        self._cache_droits = None
+
+    def roles(self):
+        """{code: libellé} de tous les rôles (prévus et personnalisés)."""
+        return dict(self._contexte_droits()["libelles"])
+
+    def libelle_role(self, role):
+        return self._contexte_droits()["libelles"].get(role, role)
+
+    def droits_du_role(self, role):
+        return set(self._contexte_droits()["par_role"].get(role, ()))
+
+    def tableau_des_droits(self):
+        """Tableau « ce que chaque rôle peut faire », tel qu'il s'applique sur CE logiciel (réglages NEXORA compris)."""
+        ctx = self._contexte_droits()
+        return droits.tableau_des_droits(ctx["libelles"], ctx["par_role"])
+
     # ================================================================ utilisateurs, droits, journal, licence
     def a_droit(self, droit):
         if self.user is None:
             return not self.exiger_connexion
-        return droit in droits.DROITS.get(self.user["role"], ())
+        return droit in self._contexte_droits()["par_role"].get(self.user["role"], ())
 
     def etat_licence(self):
         """Essai / licence / essai terminé, pour l'affichage (visible dès l'écran de connexion)."""
@@ -334,7 +405,7 @@ class Base:
             return {"mode": "libre", "jours": None, "client": "", "raison": "", "code": "", "message": ""}
         return self.licence.etat()
 
-    def activer_licence(self, cle):
+    def activer_licence(self, cle, qui=None):
         """Active la licence achetée (clé liée au code de CE PC). Refusée si l'offre compte moins d'emplacements que ceux déjà
         utilisés (le client doit alors recevoir l'offre qui convient)."""
         if self.licence is None:
@@ -345,9 +416,14 @@ class Base:
             raise ValueError(f"Cette licence {info['offre_nom']} couvre {info['emplacements']} emplacements, mais {actifs} magasins et "
                              f"dépôts sont utilisés. Demandez à NEXORA une licence pour {actifs} emplacements (offre "
                              f"{'Pro' if actifs <= 5 else 'Multi-sites'}).")
+        avant = self.licence.etat()
         etat = self.licence.activer(cle)
+        detail = f"{etat['client']} — offre {etat.get('offre_nom', '')}, {etat.get('emplacements')} emplacements"
         with self.cx:
-            self._journal("Licence activée", etat["client"])
+            if avant.get("mode") == "licence":
+                detail = f"{avant.get('offre_nom', '?')} → {etat.get('offre_nom', '?')} ; " + detail
+            self._journal("Licence activée", detail, qui=qui)
+            self._journal_technique("Licence activée", detail)
         return etat
 
     def limite_emplacements(self):
@@ -376,7 +452,7 @@ class Base:
             if self.user is None:
                 raise DroitRefuse("Connectez-vous d'abord.")
             raise DroitRefuse(
-                f"Action refusée : votre rôle ({droits.ROLES.get(self.user['role'], self.user['role'])}) n'a pas le droit de "
+                f"Action refusée : votre rôle ({self.libelle_role(self.user['role'])}) n'a pas le droit de "
                 f"« {droits.PERMISSIONS.get(droit, droit)} »."
             )
         if self.licence is not None and not licence_module.est_lecture(droit):
@@ -392,11 +468,16 @@ class Base:
     def _nom_utilisateur(self):
         return self.user["nom"] if self.user else ""
 
-    def _journal(self, action, detail=""):
+    def _journal(self, action, detail="", qui=None):
         """À appeler à l'intérieur de la transaction de l'opération journalisée : tout ou rien."""
         rowid = self.cx.execute("INSERT INTO journal(horodatage, utilisateur, action, detail) VALUES (?,?,?,?)",
-                                (maintenant(), self._nom_utilisateur() or "—", action, str(detail)[:500])).lastrowid
+                                (maintenant(), qui or self._nom_utilisateur() or "—", action, str(detail)[:500])).lastrowid
         self._sceller("journal", rowid)
+
+    def _journal_technique(self, evenement, detail=""):
+        """Journal technique (réservé à NEXORA, visible dans l'espace NEXORA). À appeler dans une transaction."""
+        self.cx.execute("INSERT INTO journal_technique(horodatage, evenement, detail) VALUES (?,?,?)",
+                        (maintenant(), evenement, str(detail)[:1000]))
 
     def liste_journal(self, recherche="", limite=SEUIL_JOURNAL):
         self._exiger("journal.voir")
@@ -435,7 +516,7 @@ class Base:
             uid = self.cx.execute("INSERT INTO utilisateurs(login, nom, role, sel, empreinte) VALUES (?,?,?,?,?)",
                                   (login, nom, "directeur", sel, emp)).lastrowid
             code = self._poser_code_secours()
-            self.user = {"id": uid, "login": login, "nom": nom, "role": "directeur"}
+            self.user = {"id": uid, "login": login, "nom": nom, "role": "directeur", "role_libelle": droits.ROLES["directeur"]}
             self._journal("Création du compte directeur", login)
         return code
 
@@ -450,6 +531,8 @@ class Base:
             raise ValueError("Compte bloqué après plusieurs erreurs. Réessayez dans quelques minutes.")
         if not u["actif"]:
             raise ValueError("Ce compte est désactivé. Adressez-vous au directeur.")
+        if u["role"] != "directeur" and u["role"] not in self.roles():
+            raise ValueError("Le rôle de ce compte n'existe plus. Le directeur doit lui en donner un autre (Utilisateurs).")
         if not droits.verifier(mdp or "", u["sel"], u["empreinte"]):
             echecs = u["echecs"] + 1
             verrou = (heure + datetime.timedelta(minutes=5)).isoformat() if echecs >= 5 else ""
@@ -459,7 +542,8 @@ class Base:
             raise ValueError("Identifiant ou mot de passe incorrect.")
         with self.cx:
             self.cx.execute("UPDATE utilisateurs SET echecs=0, verrou_jusqua='' WHERE id=?", (u["id"],))
-            self.user = {"id": u["id"], "login": u["login"], "nom": u["nom"], "role": u["role"]}
+            self.user = {"id": u["id"], "login": u["login"], "nom": u["nom"], "role": u["role"],
+                         "role_libelle": self.libelle_role(u["role"])}
             self._journal("Connexion", u["login"])
         return self.user
 
@@ -478,7 +562,7 @@ class Base:
         login, nom = (login or "").strip().lower(), (nom or "").strip()
         if not login or not nom:
             raise ValueError("Nom et identifiant sont obligatoires.")
-        if role not in droits.ROLES:
+        if role not in self.roles():
             raise ValueError("Rôle inconnu.")
         self._verifier_mdp(mdp)
         sel, emp = droits.hacher(mdp)
@@ -486,7 +570,7 @@ class Base:
             with self.cx:
                 uid = self.cx.execute("INSERT INTO utilisateurs(login, nom, role, sel, empreinte) VALUES (?,?,?,?,?)",
                                       (login, nom, role, sel, emp)).lastrowid
-                self._journal("Création d'utilisateur", f"{login} ({droits.ROLES[role]})")
+                self._journal("Création d'utilisateur", f"{login} ({self.libelle_role(role)})")
             return uid
         except sqlite3.IntegrityError:
             raise ValueError("Cet identifiant existe déjà.") from None
@@ -507,7 +591,7 @@ class Base:
         nom = u["nom"] if nom is None else nom.strip()
         if not nom:
             raise ValueError("Le nom est obligatoire.")
-        if role not in droits.ROLES:
+        if role not in self.roles():
             raise ValueError("Rôle inconnu.")
         if (role != "directeur" or not actif) and self._dernier_directeur(uid):
             raise ValueError("Il doit rester au moins un directeur actif.")
@@ -515,7 +599,7 @@ class Base:
             raise ValueError("Vous ne pouvez pas désactiver votre propre compte.")
         with self.cx:
             self.cx.execute("UPDATE utilisateurs SET role=?, actif=?, nom=? WHERE id=?", (role, actif, nom, uid))
-            self._journal("Modification d'utilisateur", f"{u['login']} : {droits.ROLES[role]}, {'actif' if actif else 'désactivé'}")
+            self._journal("Modification d'utilisateur", f"{u['login']} : {self.libelle_role(role)}, {'actif' if actif else 'désactivé'}")
 
     def reinitialiser_mot_de_passe(self, uid, nouveau):
         """Par le directeur, pour un employé qui a oublié son mot de passe."""
@@ -584,7 +668,216 @@ class Base:
             self._poser(marque, "1")
             nouveau_code = self._poser_code_secours()
             self._journal("Réinitialisation par code maître de l'éditeur", login)
+            self._journal_technique("Code maître de réinitialisation utilisé", login)
         return nouveau_code
+
+    # ================================================================ espace NEXORA (maintenance, réservé à l'éditeur)
+    def _verifier_admin(self, code):
+        """Le code d'accès du jour, signé par NEXORA pour CE PC et pour la date du jour. Le logiciel ne garde aucun secret :
+        il vérifie la signature avec la clé publique, il ne peut pas fabriquer de code."""
+        if self.licence is None:
+            raise ValueError("L'espace NEXORA n'est disponible que sur le logiciel installé.")
+        try:
+            return self.licence.verifier_code_admin(code)
+        except ValueError as e:
+            with self.cx:
+                self._journal_technique("Code d'accès NEXORA refusé", str(e))
+            raise
+
+    def _etat_admin(self):
+        e = self.etat_licence()
+        p = self.parametres()
+
+        def compte(sql):
+            return self._un(sql)["c"]
+        try:
+            integrite = self.verifier_integrite()
+        except Exception as exc:  # un contrôle qui échoue ne doit pas fermer l'espace NEXORA
+            integrite = {"ok": False, "problemes": [f"Contrôle impossible : {exc}"]}
+        derniere = self._un("SELECT * FROM maintenance ORDER BY date DESC, id DESC LIMIT 1")
+        prochaine = self._un("SELECT prochaine FROM maintenance WHERE prochaine<>'' ORDER BY id DESC LIMIT 1")
+        return {
+            "version": VERSION, "code_pc": e.get("code", ""),
+            "licence": {k: e.get(k) for k in ("mode", "message", "client", "offre", "offre_nom", "emplacements", "jours")},
+            "identite": {c: p[c] for c in IDENTITE_VERROUILLEE},
+            "chiffres": {
+                "utilisateurs": compte("SELECT COUNT(*) c FROM utilisateurs"),
+                "utilisateurs_actifs": compte("SELECT COUNT(*) c FROM utilisateurs WHERE actif=1"),
+                "emplacements_actifs": self._nb_emplacements_actifs(),
+                "emplacements_permis": self.limite_emplacements(),
+                "articles": compte("SELECT COUNT(*) c FROM articles WHERE actif=1"),
+                "bons": compte("SELECT COUNT(*) c FROM bons"),
+                "journal": compte("SELECT COUNT(*) c FROM journal"),
+            },
+            "integrite": {"ok": integrite["ok"], "problemes": integrite["problemes"]},
+            "sauvegardes": self.etat_sauvegardes(),
+            "derniere_maintenance": dict(derniere) if derniere else None,
+            "prochaine_maintenance": prochaine["prochaine"] if prochaine else "",
+        }
+
+    def admin_ouvrir(self, code):
+        """Ouvre l'espace NEXORA. La visite est notée au journal technique ET au journal des actions du client (transparence)."""
+        info = self._verifier_admin(code)
+        with self.cx:
+            self._journal_technique("Espace NEXORA ouvert", f"code du {date_fr(info['date'])}")
+            self._journal("Visite NEXORA", "espace de maintenance ouvert", qui="NEXORA")
+        return self._etat_admin()
+
+    def admin_etat(self, code):
+        self._verifier_admin(code)
+        return self._etat_admin()
+
+    def admin_roles(self, code):
+        """Rôles et leurs droits : [{code, libelle, perso, modifiable, modifie, droits, utilisateurs}]."""
+        self._verifier_admin(code)
+        libelles, par_role = self._tables_roles()
+        cfg = self._param_json("roles_config", {})
+        nb = {r["role"]: r["n"] for r in self._q("SELECT role, COUNT(*) n FROM utilisateurs GROUP BY role")}
+        return [{"code": r, "libelle": lib, "perso": r not in droits.ROLES, "modifiable": r != "directeur",
+                 "modifie": r in (cfg.get("modifies") or {}), "droits": sorted(par_role[r]), "utilisateurs": nb.get(r, 0)}
+                for r, lib in libelles.items()]
+
+    def _poser_roles(self, modifies, perso):
+        self._poser("roles_config", json.dumps({"modifies": modifies, "perso": perso}, ensure_ascii=False))
+
+    def admin_enregistrer_role(self, code, role, libelle, liste_droits):
+        """Règle les droits d'un rôle prévu (sauf directeur), ou crée / modifie un rôle personnalisé (role vide = nouveau).
+        Retourne le code du rôle."""
+        self._verifier_admin(code)
+        liste = sorted(set(liste_droits or ()))
+        inconnus = set(liste) - set(droits.PERMISSIONS)
+        if inconnus:
+            raise ValueError(f"Droit inconnu : {', '.join(sorted(inconnus))}.")
+        role, libelle = (role or "").strip(), (libelle or "").strip()
+        if role == "directeur":
+            raise ValueError("Le directeur garde toujours tous les droits : son rôle ne se règle pas.")
+        cfg = self._param_json("roles_config", {})
+        modifies, perso = dict(cfg.get("modifies") or {}), dict(cfg.get("perso") or {})
+        if role in droits.ROLES:
+            modifies[role] = liste
+            quoi = f"rôle {droits.ROLES[role]} : {len(liste)} droits"
+        else:
+            if not libelle:
+                raise ValueError("Donnez un nom au rôle (ex. : Chef de dépôt).")
+            existants = {lib.lower(): r for r, lib in self._tables_roles()[0].items()}
+            if not role:
+                if libelle.lower() in existants:
+                    raise ValueError("Un rôle porte déjà ce nom.")
+                base_code = "perso_" + "".join(c if c.isalnum() else "_" for c in sans_accents(libelle))[:30]
+                role, n = base_code, 2
+                while role in existants.values() or role in perso:
+                    role, n = f"{base_code}_{n}", n + 1
+            elif role not in perso:
+                raise ValueError("Rôle introuvable.")
+            elif existants.get(libelle.lower(), role) != role:
+                raise ValueError("Un rôle porte déjà ce nom.")
+            perso[role] = {"libelle": libelle, "droits": liste}
+            quoi = f"rôle personnalisé {libelle} : {len(liste)} droits"
+        with self.cx:
+            self._poser_roles(modifies, perso)
+            self._journal_technique("Rôle réglé", quoi)
+            self._journal("NEXORA : droits d'un rôle réglés", quoi, qui="NEXORA")
+        self._oublier_droits()
+        return role
+
+    def admin_supprimer_role(self, code, role):
+        """Supprime un rôle personnalisé que plus aucun compte n'utilise."""
+        self._verifier_admin(code)
+        cfg = self._param_json("roles_config", {})
+        perso = dict(cfg.get("perso") or {})
+        if role not in perso:
+            raise ValueError("Seuls les rôles personnalisés se suppriment (les 4 rôles prévus se règlent ou se rétablissent).")
+        if self._q("SELECT 1 FROM utilisateurs WHERE role=?", (role,)):
+            raise ValueError("Des comptes ont encore ce rôle : le directeur doit d'abord leur donner un autre rôle.")
+        libelle = perso.pop(role).get("libelle", role)
+        with self.cx:
+            self._poser_roles(cfg.get("modifies") or {}, perso)
+            self._journal_technique("Rôle supprimé", libelle)
+            self._journal("NEXORA : rôle supprimé", libelle, qui="NEXORA")
+        self._oublier_droits()
+
+    def admin_retablir_role(self, code, role):
+        """Rend à un rôle prévu ses droits d'origine."""
+        self._verifier_admin(code)
+        cfg = self._param_json("roles_config", {})
+        modifies = dict(cfg.get("modifies") or {})
+        if role not in modifies:
+            raise ValueError("Ce rôle a déjà ses droits d'origine.")
+        modifies.pop(role)
+        with self.cx:
+            self._poser_roles(modifies, cfg.get("perso") or {})
+            self._journal_technique("Rôle rétabli", droits.ROLES.get(role, role))
+            self._journal("NEXORA : droits d'origine rétablis", droits.ROLES.get(role, role), qui="NEXORA")
+        self._oublier_droits()
+
+    def admin_identite(self, code, valeurs):
+        """Modifie l'identité légale (nom, IFU, RCCM), verrouillée pour le directeur une fois la licence activée."""
+        self._verifier_admin(code)
+        avant = self.parametres()
+        nouveau = {c: _texte(valeurs.get(c, avant[c])) for c in IDENTITE_VERROUILLEE}
+        if not nouveau["nom"]:
+            raise ValueError("Le nom de l'entreprise ne peut pas être vide.")
+        changes = [f"{c} : « {avant[c]} » → « {nouveau[c]} »" for c in IDENTITE_VERROUILLEE if nouveau[c] != avant[c]]
+        if not changes:
+            return self.parametres()
+        with self.cx:
+            for c, v in nouveau.items():
+                self._poser(c, v)
+            self._journal_technique("Identité de l'entreprise modifiée", " ; ".join(changes))
+            self._journal("NEXORA : identité de l'entreprise modifiée", " ; ".join(changes), qui="NEXORA")
+        return self.parametres()
+
+    def admin_nouvelle_cle(self, code, cle):
+        """Installe une nouvelle clé de licence (changement d'offre, emplacements supplémentaires)."""
+        self._verifier_admin(code)
+        return self.activer_licence(cle, qui="NEXORA")
+
+    def admin_journal_technique(self, code, limite=500):
+        self._verifier_admin(code)
+        return [dict(r) for r in self._q("SELECT * FROM journal_technique ORDER BY id DESC LIMIT ?", (int(limite),))]
+
+    def admin_maintenances(self, code):
+        """Carnet de maintenance (de la plus récente à la plus ancienne)."""
+        self._verifier_admin(code)
+        return [dict(r) for r in self._q("SELECT * FROM maintenance ORDER BY date DESC, id DESC")]
+
+    def admin_noter_maintenance(self, code, date, nature, intervenant, actions, prochaine=""):
+        """Ajoute une ligne au carnet de maintenance (date au format AAAA-MM-JJ ; prochaine visite facultative)."""
+        self._verifier_admin(code)
+
+        def lire_date(texte, defaut=None):
+            texte = (texte or "").strip()
+            if not texte:
+                return defaut
+            try:
+                return datetime.date.fromisoformat(texte).isoformat()
+            except ValueError:
+                raise ValueError(f"Date invalide : {texte} (format attendu : AAAA-MM-JJ).") from None
+        date = lire_date(date, aujourdhui())
+        prochaine = lire_date(prochaine, "")
+        if prochaine and prochaine <= date:
+            raise ValueError("La prochaine visite doit être après la date de cette intervention.")
+        nature = _texte(nature, 60) or NATURES_MAINTENANCE[0]
+        intervenant, actions = _texte(intervenant, 100), _texte(actions, 2000)
+        if not intervenant or not actions:
+            raise ValueError("Indiquez l'intervenant et ce qui a été fait.")
+        with self.cx:
+            mid = self.cx.execute("INSERT INTO maintenance(date, nature, intervenant, actions, prochaine, saisi_le) VALUES (?,?,?,?,?,?)",
+                                  (date, nature, intervenant, actions, prochaine, maintenant())).lastrowid
+            self._journal_technique("Maintenance notée", f"{date_fr(date)} — {nature} — {intervenant}")
+            self._journal("NEXORA : maintenance", f"{nature} — {intervenant}" +
+                          (f" — prochaine visite le {date_fr(prochaine)}" if prochaine else ""), qui="NEXORA")
+        return mid
+
+    def admin_intervention(self, code, maintenance_id):
+        """Une intervention du carnet, avec l'entreprise et la licence : pour imprimer la fiche à laisser au client."""
+        self._verifier_admin(code)
+        m = self._un("SELECT * FROM maintenance WHERE id=?", (maintenance_id,))
+        if not m:
+            raise ValueError("Intervention introuvable.")
+        e = self.etat_licence()
+        return {"intervention": dict(m), "entreprise": self.parametres(), "version": VERSION,
+                "licence": e.get("message", ""), "code_pc": e.get("code", "")}
 
     # ================================================================ intégrité (sceau)
     @staticmethod
@@ -733,8 +1026,19 @@ class Base:
         p = self.parametres()
         return {cle: p[cle] for cle in ("nom", "adresse", "telephone", "email", "pied_page")}
 
+    def identite_verrouillee(self):
+        """Vrai quand la licence est activée : le nom, l'IFU et le RCCM ne se modifient plus que dans l'espace NEXORA."""
+        return self.licence is not None and self.licence.etat().get("mode") == "licence"
+
     def enregistrer_parametres(self, valeurs):
         self._exiger("parametres.ecrire")
+        if self.identite_verrouillee():
+            actuel = self.parametres()
+            libelles = dict(CHAMPS_ENTREPRISE)
+            changes = [libelles[c] for c in IDENTITE_VERROUILLEE if c in valeurs and actuel[c] and str(valeurs[c]).strip() != actuel[c]]
+            if changes:
+                raise DroitRefuse(f"{', '.join(changes)} : verrouillé (lié à votre licence). Pour le modifier, contactez "
+                                  f"{droits.CONTACT_NEXORA}.")
         cles = [c for c, _ in CHAMPS_ENTREPRISE] + list(OPTIONS_DEFAUT)
         if "stock_negatif" in valeurs and str(valeurs["stock_negatif"]) not in ("0", "1"):
             raise ValueError("Option « stock négatif » invalide.")
@@ -763,7 +1067,8 @@ class Base:
         if nb_magasins < 0 or nb_depots < 0 or nb_magasins + nb_depots < 1 or nb_magasins + nb_depots > 50:
             raise ValueError("Il faut au moins un magasin ou un dépôt (50 au maximum).")
         with self.cx:
-            self._poser("nom", nom_entreprise.strip())
+            if not (self.identite_verrouillee() and self._lire("nom")):  # nom verrouillé par la licence : on le garde
+                self._poser("nom", nom_entreprise.strip())
             if activite:
                 self._poser("activite", activite.strip())
             existants = self._un("SELECT COUNT(*) c FROM depots")["c"]

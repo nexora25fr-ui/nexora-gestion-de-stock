@@ -1,6 +1,6 @@
 ﻿; NEXORA - Gestion de stock : installateur Windows (Inno Setup 6, gratuit : jrsoftware.org).
 ; Fabriqué par Fabriquer_installateur.bat (ou automatiquement par GitHub). Fichier enregistré en UTF-8 avec BOM.
-#define Version "1.0.0"
+#define Version "1.1.0"
 
 ; Le programme doit etre fabrique AVANT l'installateur (Construire_exe.bat cree le dossier dist\NEXORA-Stock).
 #if !FileExists(AddBackslash(SourcePath) + "dist\NEXORA-Stock\NEXORA-Stock.exe")

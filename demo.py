@@ -13,7 +13,7 @@ import random
 
 import db
 
-VERSION = "1.0.0"
+VERSION = "1.1.0"
 NOM_DOSSIER = "NEXORA Stock DEMO"
 MOT_DE_PASSE = "demo2026"
 UTILISATEURS = [  # identifiant, nom affiché, rôle

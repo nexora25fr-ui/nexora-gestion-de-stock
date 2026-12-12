@@ -2,12 +2,17 @@
 
 Un rôle = un ensemble de droits. Le logiciel ne teste jamais « est-ce un magasinier ? » mais « a-t-il le droit X ? » :
 pour changer ce que peut faire un rôle, il suffit de modifier le tableau DROITS ci-dessous.
+
+Depuis la 1.1.0, NEXORA peut régler chez un client les droits des rôles prévus et créer des rôles personnalisés (espace
+NEXORA, service payant) : le tableau DROITS reste la valeur d'origine ; les réglages sont rangés dans la base du client.
+Le directeur garde toujours tous les droits.
 """
 import hashlib
 import hmac
 import secrets
 
-VERSION = "1.0.0"
+VERSION = "1.1.0"
+CONTACT_NEXORA = "NEXORA — WhatsApp +229 01 96 39 44 14"
 
 ROLES = {
     "directeur": "Directeur",
@@ -73,6 +78,9 @@ def code_secours():
     return "-".join("".join(secrets.choice(alphabet) for _ in range(4)) for _ in range(3))
 
 
-def tableau_des_droits():
-    """[(libellé du droit, {rôle: bool})] — pour affichage et documentation."""
-    return [(lib, {r: perm in DROITS[r] for r in ROLES}) for perm, lib in PERMISSIONS.items()]
+def tableau_des_droits(roles=None, droits_par_role=None):
+    """[(libellé du droit, {rôle: bool})] — pour affichage et documentation. Par défaut : les rôles et droits d'origine ;
+    la base du client passe ses propres rôles (réglages NEXORA compris)."""
+    roles = roles or ROLES
+    droits_par_role = droits_par_role or DROITS
+    return [(lib, {r: perm in droits_par_role.get(r, ()) for r in roles}) for perm, lib in PERMISSIONS.items()]

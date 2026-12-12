@@ -16,7 +16,7 @@ from db import GENRES, GENRES_DEPOT, MOTIFS, date_fr, date_iso, fmt, fmt_qte, no
 from ui import (SelecteurArticle, Tableau, action, carte_kpi, centrer, debut_mois, demander, elargir_liste, lire_periode,
                 message_copiable, periode_defaut, px, titre_ecran)
 
-VERSION = "1.0.0"
+VERSION = "1.1.0"
 TOUS = "— Tous —"
 
 
@@ -2077,7 +2077,7 @@ class EcranUtilisateurs(Ecran):
     @action
     def actualiser(self):
         self.liste = self.base.liste_utilisateurs()
-        self.tableau.remplir([(u["id"], [u["login"], u["nom"], droits.ROLES.get(u["role"], u["role"]), "Actif" if u["actif"] else "Désactivé",
+        self.tableau.remplir([(u["id"], [u["login"], u["nom"], self.base.libelle_role(u["role"]), "Actif" if u["actif"] else "Désactivé",
                                          date_fr(u["cree_le"])], () if u["actif"] else ("inactif",)) for u in self.liste])
 
     @action
@@ -2088,7 +2088,7 @@ class EcranUtilisateurs(Ecran):
             return self.base.creer_utilisateur(v["login"], v["nom"], v["role"], v["mdp"])
 
         if demander(self, "Nouvel utilisateur", [("nom", "Nom complet *", "texte"), ("login", "Identifiant de connexion *", "texte"),
-                                                 ("role", "Rôle", "choix", list(droits.ROLES.items())),
+                                                 ("role", "Rôle", "choix", list(self.base.roles().items())),
                                                  ("mdp", f"Mot de passe ({droits.LONGUEUR_MIN_MDP} caractères min.)", "secret"),
                                                  ("mdp2", "Confirmer le mot de passe", "secret")], {"role": "magasinier"}, valider):
             self.actualiser()
@@ -2099,7 +2099,7 @@ class EcranUtilisateurs(Ecran):
         if not uid:
             return
         u = next(x for x in self.liste if x["id"] == uid)
-        if demander(self, f"Modifier {u['login']}", [("nom", "Nom", "texte"), ("role", "Rôle", "choix", list(droits.ROLES.items())),
+        if demander(self, f"Modifier {u['login']}", [("nom", "Nom", "texte"), ("role", "Rôle", "choix", list(self.base.roles().items())),
                                                      ("actif", "Compte actif", "case")], dict(u),
                     valider=lambda v: self.base.modifier_utilisateur(uid, v["role"], v["actif"], v["nom"]) or True):
             self.actualiser()
@@ -2121,8 +2121,9 @@ class EcranUtilisateurs(Ecran):
                              "Notez-le et rangez-le en lieu sûr : il permet de retrouver l'accès si le mot de passe du directeur est perdu.")
 
     def droits(self):
-        lignes = [[lib] + ["✔" if d[r] else "" for r in droits.ROLES] for lib, d in droits.tableau_des_droits()]
-        sortir_rapport(self, {"titre": "DROITS PAR RÔLE", "colonnes": [("Droit", "t")] + [(n, "c") for n in droits.ROLES.values()],
+        roles = self.base.roles()
+        lignes = [[lib] + ["✔" if d[r] else "" for r in roles] for lib, d in self.base.tableau_des_droits()]
+        sortir_rapport(self, {"titre": "DROITS PAR RÔLE", "colonnes": [("Droit", "t")] + [(n, "c") for n in roles.values()],
                               "lignes": lignes, "paysage": True}, "html")
 
 
@@ -2297,12 +2298,20 @@ class EcranParametres(Ecran):
         p = self.base.parametres()
         g = ttk.LabelFrame(self, text=" Entreprise (en-tête des documents) ", padding=12)
         g.pack(fill="x")
-        self.vars = {}
+        self.vars, self.champs = {}, {}
+        verrou = self.base.identite_verrouillee()
         for i, (cle, lib) in enumerate(db.CHAMPS_ENTREPRISE):
             ttk.Label(g, text=lib).grid(row=i, column=0, sticky="w", pady=3, padx=(0, 12))
             v = tk.StringVar(value=p.get(cle, ""))
-            ttk.Entry(g, textvariable=v, width=70).grid(row=i, column=1, sticky="we", pady=3)
-            self.vars[cle] = v
+            champ = ttk.Entry(g, textvariable=v, width=70)
+            champ.grid(row=i, column=1, sticky="we", pady=3)
+            if verrou and cle in db.IDENTITE_VERROUILLEE and p.get(cle):
+                champ.state(["readonly"])  # lié à la licence : seul NEXORA le modifie (espace NEXORA)
+            self.vars[cle], self.champs[cle] = v, champ
+        if verrou:
+            ttk.Label(g, text=f"🔒 Le nom, l'IFU et le RCCM sont liés à votre licence : pour les modifier, contactez {droits.CONTACT_NEXORA}.",
+                      style="SousTitre.TLabel", wraplength=px(760), justify="left").grid(
+                row=len(db.CHAMPS_ENTREPRISE), column=0, columnspan=2, sticky="w", pady=(6, 0))
         o = ttk.LabelFrame(self, text=" Options ", padding=12)
         o.pack(fill="x", pady=(10, 0))
         ttk.Label(o, text="Devise").grid(row=0, column=0, sticky="w", padx=(0, 12))
@@ -2377,3 +2386,289 @@ class EcranLicence(Ecran):
         messagebox.showinfo("Licence", f"Licence activée — merci !\n{etat['client']}", parent=self)
         self.app.actualiser_statut()
         self.app.aller("licence")
+
+
+# ================================================================ espace NEXORA (maintenance, réservé à l'éditeur)
+class FenetreNexora(tk.Toplevel):
+    """ESPACE NEXORA — réservé à l'éditeur. Ouvert par le code d'accès du jour (gardé en mémoire le temps de la fenêtre et
+    renvoyé à chaque opération : le logiciel le revérifie à chaque fois). Chaque ouverture et chaque réglage sont notés au
+    journal des actions du client et au journal technique."""
+
+    def __init__(self, parent, base, code, etat):
+        super().__init__(parent)
+        self.base, self.code = base, code
+        self.title("Espace NEXORA — maintenance")
+        self.configure(background=theme.BLEU_PALE)
+        self.geometry(f"{min(px(1040), self.winfo_screenwidth() - 40)}x{min(px(660), self.winfo_screenheight() - 110)}")
+        haut = ttk.Frame(self, padding=(12, 10, 12, 4))
+        haut.pack(fill="x")
+        ttk.Label(haut, text="Espace NEXORA", font=(theme.POLICE, 15, "bold"), foreground=theme.BLEU).pack(side="left")
+        ttk.Label(haut, text="  réservé à NEXORA — chaque ouverture et chaque réglage sont notés au journal du client",
+                  style="SousTitre.TLabel").pack(side="left")
+        ttk.Button(haut, text="Fermer l'espace NEXORA", command=self.destroy).pack(side="right")
+        self.onglets = ttk.Notebook(self)
+        self.onglets.pack(fill="both", expand=True, padx=8, pady=(4, 8))
+        self.pages = [PageNexoraLicence(self.onglets, self, etat), PageNexoraRoles(self.onglets, self),
+                      PageNexoraIdentite(self.onglets, self), PageNexoraMaintenance(self.onglets, self),
+                      PageNexoraJournal(self.onglets, self)]
+        for page, titre in zip(self.pages, ("Licence et état", "Rôles et droits", "Identité de l'entreprise",
+                                            "Carnet de maintenance", "Journal technique")):
+            self.onglets.add(page, text=titre)
+        for page in self.pages[1:]:
+            page.rafraichir()
+        centrer(self, parent)
+        self.lift()
+        self.focus_force()
+
+    def appel(self, nom, *args):
+        """Appelle base.admin_<nom>(code, ...)."""
+        return getattr(self.base, "admin_" + nom)(self.code, *args)
+
+
+class PageNexoraLicence(ttk.Frame):
+    def __init__(self, parent, fenetre, etat):
+        super().__init__(parent, padding=14)
+        self.f = fenetre
+        self.info = ttk.Label(self, text="", justify="left", font=(theme.POLICE, 10))
+        self.info.pack(anchor="w", pady=(0, 8))
+        self.integrite = ttk.Label(self, text="", justify="left", wraplength=px(900))
+        self.integrite.pack(anchor="w", pady=(0, 10))
+        ttk.Label(self, text="Offres : Boutique 2 emplacements, Pro 5, Multi-sites 12 ou plus. Pour changer d'offre, installez la "
+                             "nouvelle clé fabriquée par l'outil de NEXORA pour le code de ce PC.", style="SousTitre.TLabel",
+                  wraplength=px(900), justify="left").pack(anchor="w")
+        b = ttk.Frame(self)
+        b.pack(anchor="w", pady=10)
+        ttk.Button(b, text="Installer une nouvelle clé de licence…", style="Accent.TButton", command=self.nouvelle_cle).pack(side="left")
+        ttk.Button(b, text="Actualiser", command=self.rafraichir).pack(side="left", padx=8)
+        self.afficher(etat)
+
+    def afficher(self, etat):
+        def quand(horodatage, defaut="aucune"):
+            return f"{date_fr(horodatage)} à {horodatage[11:16]}" if horodatage else defaut
+        lic, ch, sv = etat["licence"], etat["chiffres"], etat["sauvegardes"]
+        derniere = etat.get("derniere_maintenance")
+        permis = ch["emplacements_permis"]
+        lignes = [
+            f"Licence : {lic.get('message') or '—'}",
+            f"Magasins et dépôts actifs : {ch['emplacements_actifs']}" + (f" sur {permis} permis par l'offre {lic.get('offre_nom')}"
+                                                                          if permis else " (pas de limite pendant l'essai)"),
+            f"Code du PC : {etat['code_pc']}      Version du logiciel : {etat['version']}",
+            f"Données : {ch['articles']} articles actifs, {ch['bons']} bons, {ch['utilisateurs_actifs']} compte(s) actif(s) sur "
+            f"{ch['utilisateurs']}, {ch['journal']} lignes au journal",
+            "Dernière sauvegarde automatique : " + quand(sv.get("derniere_sauvegarde_auto")) +
+            ("      2e copie : " + quand(sv.get("derniere_copie_2"), "jamais") if sv.get("dossier_sauvegarde_2") else "      2e copie : non réglée"),
+            "Dernière intervention : " + (f"{date_fr(derniere['date'])} — {derniere['nature']} — {derniere['intervenant']}"
+                                          if derniere else "aucune notée"),
+            "Prochaine visite prévue : " + (date_fr(etat["prochaine_maintenance"]) if etat.get("prochaine_maintenance") else "—"),
+        ]
+        self.info.config(text="\n".join(lignes))
+        integ = etat["integrite"]
+        if integ["ok"]:
+            self.integrite.config(text="✔ Intégrité des données : journal et historique des mouvements intacts.", foreground=theme.BLEU)
+        else:
+            self.integrite.config(text="⚠ Intégrité des données : " + " ".join(integ["problemes"])[:600] +
+                                  "\n(Journal → « Vérifier l'intégrité des données » : le directeur rescelle après vérification.)",
+                                  foreground=theme.ROUGE)
+
+    def rafraichir(self):
+        self.afficher(self.f.appel("etat"))
+
+    @action
+    def nouvelle_cle(self):
+        etat = demander(self, "Nouvelle clé de licence", [("cle", "Clé de licence (changement d'offre, emplacements)", "texte")],
+                        largeur=70, bouton="Installer", valider=lambda v: self.f.appel("nouvelle_cle", v["cle"]))
+        if etat:
+            self.rafraichir()
+            messagebox.showinfo("Espace NEXORA", etat["message"], parent=self)
+
+
+class PageNexoraRoles(ttk.Frame):
+    def __init__(self, parent, fenetre):
+        super().__init__(parent, padding=10)
+        self.f = fenetre
+        haut = ttk.Frame(self)
+        haut.pack(fill="x", pady=(0, 4))
+        ttk.Label(haut, text="Rôles et droits", font=(theme.POLICE, 12, "bold")).pack(side="left")
+        for texte, cmd in (("Supprimer", self.supprimer), ("Rétablir d'origine", self.retablir),
+                           ("Régler les droits…", self.regler), ("Nouveau rôle…", self.nouveau)):
+            ttk.Button(haut, text=texte, command=cmd).pack(side="right", padx=3)
+        ttk.Label(self, text="Le directeur crée, bloque et dépanne lui-même les comptes de ses employés. Ici, NEXORA règle ce que "
+                             "chaque rôle peut faire et crée des rôles sur mesure (prestation). Le directeur garde toujours tous "
+                             "les droits.", style="SousTitre.TLabel", wraplength=px(940), justify="left").pack(anchor="w")
+        self.table = Tableau(self, [("role", "Rôle", 240, "w"), ("type", "Type", 260, "w"), ("droits", "Droits", 90, "center"),
+                                    ("comptes", "Comptes", 90, "center")], hauteur=14, sur_double_clic=self.regler)
+        self.table.pack(fill="both", expand=True, pady=8)
+        self.roles = {}
+
+    def rafraichir(self):
+        roles = self.f.appel("roles")
+        self.roles = {r["code"]: r for r in roles}
+        self.table.remplir([(r["code"], [r["libelle"], "personnalisé" if r["perso"] else
+                                         ("prévu — droits réglés par NEXORA" if r["modifie"] else "prévu"),
+                                         len(r["droits"]), r["utilisateurs"]], ("positif",) if r["perso"] else ())
+                            for r in roles])
+
+    def _choisi(self):
+        r = self.roles.get(self.table.selection())
+        if r is None:
+            messagebox.showinfo("Espace NEXORA", "Sélectionnez un rôle.", parent=self)
+        return r
+
+    def nouveau(self):
+        EditeurRole(self, None)
+
+    def regler(self):
+        r = self._choisi()
+        if r is None:
+            return
+        if not r["modifiable"]:
+            messagebox.showinfo("Espace NEXORA", "Le directeur garde toujours tous les droits : son rôle ne se règle pas.", parent=self)
+            return
+        EditeurRole(self, r)
+
+    @action
+    def retablir(self):
+        r = self._choisi()
+        if r and messagebox.askyesno("Espace NEXORA", f"Rendre au rôle « {r['libelle']} » ses droits d'origine ?", parent=self):
+            self.f.appel("retablir_role", r["code"])
+            self.rafraichir()
+
+    @action
+    def supprimer(self):
+        r = self._choisi()
+        if r and messagebox.askyesno("Espace NEXORA", f"Supprimer le rôle « {r['libelle']} » ?", parent=self):
+            self.f.appel("supprimer_role", r["code"])
+            self.rafraichir()
+
+
+class EditeurRole(tk.Toplevel):
+    """Cases à cocher : un droit par ligne."""
+
+    def __init__(self, page, role):
+        super().__init__(page)
+        self.page, self.role = page, role
+        self.title("Nouveau rôle" if role is None else f"Droits du rôle « {role['libelle']} »")
+        self.configure(background=theme.BLEU_PALE)
+        cadre = ttk.Frame(self, padding=(14, 10))
+        cadre.pack(fill="both", expand=True)
+        haut = ttk.Frame(cadre)
+        haut.pack(fill="x", pady=(0, 8))
+        ttk.Label(haut, text="Nom du rôle").pack(side="left")
+        self.nom = tk.StringVar(value=role["libelle"] if role else "")
+        champ = ttk.Entry(haut, textvariable=self.nom, width=36)
+        champ.pack(side="left", padx=8)
+        if role and not role["perso"]:
+            champ.state(["readonly"])  # les 4 rôles prévus gardent leur nom
+        actuels = set(role["droits"]) if role else set()
+        self.vars = {}
+        liste = ttk.Frame(cadre)
+        liste.pack(fill="both", expand=True)
+        for i, (droit, libelle) in enumerate(droits.PERMISSIONS.items()):
+            self.vars[droit] = tk.BooleanVar(value=droit in actuels)
+            ttk.Checkbutton(liste, text=libelle, variable=self.vars[droit]).grid(row=i, column=0, sticky="w", pady=1)
+        bas = ttk.Frame(cadre)
+        bas.pack(fill="x", pady=(10, 0))
+        ttk.Button(bas, text="Enregistrer", style="Accent.TButton", command=self.enregistrer).pack(side="left", padx=(0, 8))
+        ttk.Button(bas, text="Annuler", command=self.destroy).pack(side="left")
+        self.transient(page.winfo_toplevel())
+        centrer(self, page.winfo_toplevel())
+        self.grab_set()
+
+    @action
+    def enregistrer(self):
+        choisis = [d for d, v in self.vars.items() if v.get()]
+        self.page.f.appel("enregistrer_role", self.role["code"] if self.role else "", self.nom.get(), choisis)
+        self.page.rafraichir()
+        self.destroy()
+
+
+class PageNexoraIdentite(ttk.Frame):
+    def __init__(self, parent, fenetre):
+        super().__init__(parent, padding=14)
+        self.f = fenetre
+        ttk.Label(self, text="Identité légale de l'entreprise", font=(theme.POLICE, 12, "bold")).grid(row=0, column=0, columnspan=2, sticky="w")
+        ttk.Label(self, text="Liée à la licence. Une fois la licence activée, le directeur ne peut plus la modifier ; l'activité, "
+                             "l'adresse, le téléphone, l'e-mail et la mention en bas des documents restent à lui.",
+                  style="SousTitre.TLabel", wraplength=px(880), justify="left").grid(row=1, column=0, columnspan=2, sticky="w", pady=(2, 10))
+        libelles = dict(db.CHAMPS_ENTREPRISE)
+        self.vars = {}
+        for i, cle in enumerate(db.IDENTITE_VERROUILLEE, start=2):
+            ttk.Label(self, text=libelles[cle]).grid(row=i, column=0, sticky="w", pady=5, padx=(0, 12))
+            self.vars[cle] = tk.StringVar()
+            ttk.Entry(self, textvariable=self.vars[cle], width=60).grid(row=i, column=1, sticky="w", pady=5)
+        ttk.Button(self, text="Enregistrer l'identité", style="Accent.TButton", command=self.enregistrer).grid(
+            row=len(db.IDENTITE_VERROUILLEE) + 2, column=1, sticky="w", pady=12)
+
+    def rafraichir(self):
+        identite = self.f.appel("etat")["identite"]
+        for cle, var in self.vars.items():
+            var.set(identite.get(cle, ""))
+
+    @action
+    def enregistrer(self):
+        self.f.appel("identite", {c: v.get() for c, v in self.vars.items()})
+        self.rafraichir()
+        app = self.f.master
+        if getattr(app, "base", None) is not None and app.base.user and hasattr(app, "bandeau"):
+            try:
+                app.bandeau.maj(app.base.identite_publique())
+            except tk.TclError:
+                pass
+        messagebox.showinfo("Espace NEXORA", "Identité enregistrée (notée au journal du client).", parent=self)
+
+
+class PageNexoraMaintenance(ttk.Frame):
+    def __init__(self, parent, fenetre):
+        super().__init__(parent, padding=10)
+        self.f = fenetre
+        haut = ttk.Frame(self)
+        haut.pack(fill="x", pady=(0, 6))
+        ttk.Label(haut, text="Carnet de maintenance", font=(theme.POLICE, 12, "bold")).pack(side="left")
+        ttk.Button(haut, text="Imprimer la fiche d'intervention", command=self.imprimer).pack(side="right", padx=3)
+        ttk.Button(haut, text="Noter une intervention…", style="Accent.TButton", command=self.noter).pack(side="right", padx=3)
+        self.table = Tableau(self, [("date", "Date", 95, "w"), ("nature", "Nature", 160, "w"), ("qui", "Intervenant", 140, "w"),
+                                    ("actions", "Travaux effectués", 420, "w"), ("prochaine", "Prochaine visite", 115, "w")],
+                             hauteur=16, sur_double_clic=self.imprimer)
+        self.table.pack(fill="both", expand=True)
+
+    def rafraichir(self):
+        self.table.remplir([(m["id"], [date_fr(m["date"]), m["nature"], m["intervenant"], m["actions"].replace("\n", " · "),
+                                       date_fr(m["prochaine"]) if m["prochaine"] else "—"], ()) for m in self.f.appel("maintenances")])
+
+    @action
+    def noter(self):
+        def valider(v):
+            return self.f.appel("noter_maintenance", date_iso(v["date"]) or "", v["nature"], v["intervenant"], v["actions"],
+                                date_iso(v["prochaine"]) if v["prochaine"] else "")
+        mid = demander(self, "Noter une intervention", [
+            ("date", "Date (jj/mm/aaaa)", "texte"), ("nature", "Nature", "choix", [(n, n) for n in db.NATURES_MAINTENANCE]),
+            ("intervenant", "Intervenant", "texte"), ("actions", "Travaux effectués", "zone"),
+            ("prochaine", "Prochaine visite (jj/mm/aaaa, facultatif)", "texte")],
+            {"date": datetime.date.today().strftime("%d/%m/%Y"), "nature": db.NATURES_MAINTENANCE[0]}, valider)
+        if mid:
+            self.rafraichir()
+            self.table.selectionner(mid)
+
+    @action
+    def imprimer(self):
+        mid = self.table.selection_id()
+        if mid is None:
+            raise ValueError("Sélectionnez une intervention.")
+        documents.ouvrir(f"fiche_intervention_{mid}", documents.html_fiche_intervention(self.f.appel("intervention", mid)))
+
+
+class PageNexoraJournal(ttk.Frame):
+    def __init__(self, parent, fenetre):
+        super().__init__(parent, padding=10)
+        self.f = fenetre
+        haut = ttk.Frame(self)
+        haut.pack(fill="x", pady=(0, 6))
+        ttk.Label(haut, text="Journal technique (500 derniers événements)", font=(theme.POLICE, 12, "bold")).pack(side="left")
+        ttk.Button(haut, text="Actualiser", command=self.rafraichir).pack(side="right")
+        self.table = Tableau(self, [("quand", "Date et heure", 150, "w"), ("evenement", "Événement", 260, "w"),
+                                    ("detail", "Détail", 520, "w")], hauteur=18)
+        self.table.pack(fill="both", expand=True)
+
+    def rafraichir(self):
+        self.table.remplir([(j["id"], [date_fr(j["horodatage"]) + " " + j["horodatage"][11:16], j["evenement"], j["detail"]],
+                             ("alerte",) if "refusé" in j["evenement"] else ()) for j in self.f.appel("journal_technique")])

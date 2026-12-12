@@ -7,7 +7,7 @@ const pied = (titre) => `<div style="width:100%;font-family:Arial,sans-serif;fon
   const b = await chromium.launch();
   const p = await b.newPage();
   for (const [src, dst, titre] of [
-    ['_manuel_utilisation_pdf.html', '../Manuel_utilisation_NEXORA_Stock.pdf', "NEXORA Stock — Manuel d'utilisation · version 1.0.0"],
+    ['_manuel_utilisation_pdf.html', '../Manuel_utilisation_NEXORA_Stock.pdf', "NEXORA Stock — Manuel d'utilisation · version 1.1.0"],
     ['_manuel_procedure.html', '../Manuel_procedure_NEXORA_Stock.pdf', 'NEXORA Stock — Manuel de procédure · CONFIDENTIEL — réservé à NEXORA']]) {
     await p.goto('file://' + path.resolve(__dirname, src));
     await p.pdf({ path: path.resolve(__dirname, dst), format: 'A4', printBackground: true, displayHeaderFooter: true,

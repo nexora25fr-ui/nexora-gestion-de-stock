@@ -5,7 +5,7 @@ biseaux (bords clairs en haut/à gauche, sombres en bas/à droite) et un logo en
 import tkinter as tk
 from tkinter import ttk
 
-VERSION = "1.0.0"
+VERSION = "1.1.0"
 SOUS_TITRE = "G E S T I O N   D E   S T O C K"
 ECHELLE = 1.0  # fixé au démarrage (écrans agrandis à 125 %, 150 %…)
 
@@ -194,7 +194,7 @@ class EcranConnexion(tk.Canvas):
     champs : [(cle, libelle, 'texte'|'secret')] ; au clic sur le bouton, rappelle valider(valeurs) qui retourne
     None (accepté) ou un message d'erreur à afficher dans la carte."""
 
-    def __init__(self, parent, infos, titre, sous_titre, champs, bouton, valider, oublie=None, licence_texte=None, licence_alerte=False, licence_cb=None):
+    def __init__(self, parent, infos, titre, sous_titre, champs, bouton, valider, oublie=None, licence_texte=None, licence_alerte=False, licence_cb=None, liens=()):
         super().__init__(parent, highlightthickness=0, bd=0, background=MARINE)
         self.infos = lignes_identite(infos)
         self.titre, self.sous_titre, self.valider = titre, sous_titre, valider
@@ -227,6 +227,8 @@ class EcranConnexion(tk.Canvas):
             ttk.Label(corps, text=licence_texte, style="Erreur.TLabel" if licence_alerte else "Carte.TLabel", wraplength=int(300 * ECHELLE), justify="left").pack(anchor="w")
             if licence_cb:
                 ttk.Button(corps, text="Activer une licence", style="Lien.TButton", command=licence_cb).pack(anchor="w", pady=(2, 0))
+        for texte, commande in liens:  # ex. « Espace NEXORA (maintenance) », discret, en bas de la carte
+            ttk.Button(corps, text=texte, style="Lien.TButton", command=commande).pack(anchor="e", pady=(8, 0))
         self.bind("<Configure>", lambda e: self.dessiner())
         premier = champs[0][0] if champs else None
         if premier:

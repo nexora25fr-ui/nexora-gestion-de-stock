@@ -1,12 +1,13 @@
 # NEXORA Stock — Manuel de procédure
 
-**Confidentiel, réservé à NEXORA (éditeur). Version 1.0.0.**
+**Confidentiel, réservé à NEXORA (éditeur). Version 1.1.0.**
 
 Ce document décrit pas à pas tout ce que NEXORA fait autour du logiciel :
 - préparer son PC et mettre le logiciel à jour ;
 - fabriquer l'installateur ;
 - installer chez un client et le former ;
 - émettre les licences et redonner l'accès à un directeur bloqué ;
+- faire la maintenance chez le client dans l'**espace NEXORA** (code d'accès du jour) ;
 - protéger les données : coupures, sauvegardes, fraude ;
 - régler les problèmes courants.
 
@@ -61,7 +62,7 @@ Il y a deux façons de faire.
    - la fabrication du programme ;
    - sa vérification (`NEXORA-Stock.exe --verifier`) ;
    - Inno Setup.
-3. Le résultat est `installateur\Installer_NEXORA_Stock_1.0.0.exe`.
+3. Le résultat est `installateur\Installer_NEXORA_Stock_1.1.0.exe`.
 
 **Si les tests échouent, rien n'est fabriqué. Ne livrez jamais dans cet état.**
 
@@ -88,7 +89,7 @@ Si le fichier `.bat` ne trouve pas Inno Setup, il vous demande de **glisser `ISC
 3. Lancez **NEXORA Stock** (icône du Bureau).
 4. **Compte directeur** : faites créer le compte au patron. Il doit **noter le code de secours sur papier** et le ranger.
 5. **Configuration** : nom de l'entreprise, nombre de magasins et de dépôts (premier client : 5 et 5), pack « Matériaux et plomberie ».
-6. **Paramètres** : adresse, téléphone, IFU, RCCM. Ces informations apparaissent sur tous les bons.
+6. **Paramètres** : adresse, téléphone, IFU, RCCM. Ces informations apparaissent sur tous les bons. **Vérifiez le nom, l'IFU et le RCCM avant d'activer la licence** : ensuite, le directeur ne peut plus les changer (il peut seulement remplir un champ resté vide). Seul NEXORA les modifie, dans l'espace NEXORA (§10).
 7. **Magasins et dépôts** : renommez les emplacements avec les vrais noms (ex. « Magasin Akpakpa »).
 8. **Import du catalogue** (voir §8), ou saisie des articles avec leur **stock de départ**.
 9. **Utilisateurs** : un compte par employé (magasinier, gestionnaire).
@@ -110,11 +111,11 @@ Chaque licence est **perpétuelle**, **liée au PC** du client, et **fixe le nom
 
 Une licence de la Gestion commerciale n'active pas NEXORA Stock, et inversement. Le logiciel le dit clairement au client.
 
-**Préparer la clé USB (une seule fois, et après chaque mise à jour de ces fichiers).** Créez un dossier `NEXORA Stock` à côté de `cle_privee_EDITEUR.txt`. Copiez-y ces 4 fichiers du dépôt :
+**Préparer la clé USB (une seule fois, et après chaque mise à jour de ces fichiers).** Créez un dossier `NEXORA Stock` à côté de `cle_privee_EDITEUR.txt`. Copiez-y ces 4 fichiers du dépôt. **Version 1.1.0 : recopiez-les tous les 4**, l'outil fabrique maintenant aussi les codes d'accès du jour.
 
 | Fichier | Rôle |
 | --- | --- |
-| `emetteur_licences_stock.py` | l'outil qui fabrique les licences |
+| `emetteur_licences_stock.py` | l'outil qui fabrique les licences, les codes de réinitialisation et les codes d'accès du jour |
 | `licence.py` | version NEXORA Stock (même nom que celle de la Gestion commerciale, d'où le sous-dossier) |
 | `ed25519.py` | les signatures |
 | `Licences_Stock.bat` | le lanceur |
@@ -129,10 +130,12 @@ Une licence de la Gestion commerciale n'active pas NEXORA Stock, et inversement.
 4. L'outil affiche la clé et la note dans `licences_emises_stock.csv`.
 5. Envoyez la clé au client. Il la colle dans **Licence**, puis clique **Activer**.
 
+**Le menu de l'outil :** 1 = licence, 2 = code de réinitialisation du directeur, 3 = code d'accès du jour pour un client, 4 = codes d'accès d'une tournée (§10), 0 = quitter.
+
 **Ce que fait l'offre :**
 - Le logiciel bloque tout magasin ou dépôt au-delà de l'offre. L'essai de 14 jours, lui, n'a pas de limite.
 - Une clé trop petite pour ce que le client utilise déjà est refusée, avec un message clair. Émettez alors la bonne offre.
-- **Montée en gamme** : émettez une nouvelle clé avec la nouvelle offre. Elle remplace l'ancienne. Le client paie la différence.
+- **Montée en gamme** : émettez une nouvelle clé avec la nouvelle offre. Elle remplace l'ancienne. Le client paie la différence. Installez-la vous-même dans l'espace NEXORA (§10, onglet **Licence et état**) : le changement est noté au journal technique.
 
 L'outil vérifie que `cle_privee_EDITEUR.txt` est bien la clé de NEXORA. Sinon, il refuse.
 
@@ -140,6 +143,7 @@ En ligne de commande :
 
 ```
 py -3 emetteur_licences_stock.py licence "Nom du client" 3F2A-91BC-07D4-EE10 M 12
+py -3 emetteur_licences_stock.py admin 3F2A-91BC-07D4-EE10 15/01/2027
 ```
 
 ## 6. Redonner l'accès au directeur
@@ -206,10 +210,46 @@ py -3 emetteur_licences_stock.py licence "Nom du client" 3F2A-91BC-07D4-EE10 M 1
 1. Fabriquez le nouvel installateur (§2 puis §3).
 2. Chez le client, faites d'abord une **sauvegarde sur clé USB**, par prudence.
 3. Lancez le nouvel installateur : il remplace le programme. **Les données et la licence sont conservées.**
+4. Ouvrez l'espace NEXORA (§10) et notez la mise à jour dans le **Carnet de maintenance**. Le journal technique a déjà noté le changement de version.
 
 Tous les fichiers du programme portent le même numéro de version. Le logiciel refuse de démarrer après une mise à jour incomplète : réinstallez alors.
 
-## 10. Problèmes fréquents
+## 10. Espace NEXORA (maintenance chez le client)
+
+L'espace NEXORA est **réservé à NEXORA**. Le directeur n'y a pas accès et n'en a pas besoin : il garde la création, le blocage et le dépannage des comptes de ses employés.
+
+**Le code d'accès du jour.**
+- Il ouvre l'espace NEXORA **sur un seul PC** et **un seul jour** (la date du calendrier de ce PC).
+- Il est fabriqué par votre outil, avec la clé privée. Le logiciel ne contient aucun secret : il vérifie seulement la signature. Un code de la Gestion commerciale n'ouvre pas NEXORA Stock (même PC, mais outil différent).
+- **Pour un client** : `Licences_Stock.bat` → **3**. Tapez le code du PC, ou appuyez sur Entrée pour le choisir dans `licences_emises_stock.csv`. Puis la date de la visite : Entrée = aujourd'hui, **D** = demain, ou `jj/mm/aaaa`.
+- **Pour une tournée** : `Licences_Stock.bat` → **4**. Choisissez les clients (ex. `1,3,5` ou **T** pour tous) et la date (Entrée = demain). L'outil écrit `codes_du_jour_stock_AAAA-MM-JJ.txt` : copiez ce fichier sur votre téléphone, **jamais la clé privée**.
+- Chaque code émis est noté dans `codes_admin_emis_stock.csv`.
+
+**Ouvrir l'espace NEXORA chez le client :**
+1. Écran de connexion → lien **Espace NEXORA (maintenance)**, en bas à droite. Aucun mot de passe n'est demandé.
+2. Collez le code du jour, puis **Ouvrir**.
+3. La visite est notée au journal technique **et** au journal des actions du client (utilisateur « NEXORA ») : le directeur voit quand NEXORA est passé.
+
+**Les 5 onglets :**
+
+| Onglet | Ce qu'on y fait |
+| --- | --- |
+| Licence et état | Licence, offre, magasins et dépôts utilisés sur le nombre permis, version, état des sauvegardes, intégrité des données, dernière et prochaine visite. **Installer une nouvelle clé** (changement d'offre). |
+| Rôles et droits | Régler ce que peut faire chaque rôle prévu (gestionnaire, magasinier, consultation), **créer des rôles sur mesure** (ex. « Chef de dépôt »), rétablir les droits d'origine. Le directeur garde toujours tous les droits. **Prestation facturée.** |
+| Identité de l'entreprise | Nom, IFU, RCCM : verrouillés pour le directeur une fois la licence activée. |
+| Carnet de maintenance | Noter chaque intervention (date, nature, intervenant, travaux, prochaine visite) et **imprimer la fiche d'intervention** à faire signer. |
+| Journal technique | Installations et mises à jour, licences, ouvertures de l'espace NEXORA, codes refusés, réglages. |
+
+**Déroulé d'une visite de maintenance :**
+1. Avant de partir : préparez le code du jour (option 3 ou 4) et, s'il y a lieu, le nouvel installateur.
+2. Chez le client : **Sauvegardes → Faire une sauvegarde** sur votre clé USB.
+3. Espace NEXORA → **Licence et état** : vérifiez l'intégrité, la dernière sauvegarde et la 2e copie.
+4. Faites les travaux : mise à jour, réglages de rôles, contrôle du stock, formation.
+5. **Carnet de maintenance → Noter une intervention**, avec la date de la prochaine visite.
+6. **Imprimer la fiche d'intervention** : signature du client et de NEXORA. Laissez-lui un exemplaire.
+7. Fermez l'espace NEXORA. Le code ne servira plus après minuit.
+
+## 11. Problèmes fréquents
 
 | Problème | Solution |
 | --- | --- |
@@ -224,26 +264,33 @@ Tous les fichiers du programme portent le même numéro de version. Le logiciel 
 | Alerte « données modifiées en dehors du logiciel » | Voir §7, Fraude. |
 | « Erreur inattendue » chez le client | Demandez le fichier `erreurs.log` du dossier `C:\Users\<nom>\NEXORA Stock`. |
 | La copie vers le 2e emplacement échoue | La clé USB est débranchée ou le disque est absent. Rebranchez-le ; la copie reprend à la sauvegarde suivante. |
+| Code d'accès refusé : « valable le JJ/MM/AAAA seulement » | Le code a été fait pour un autre jour, ou la date du PC du client est fausse. Vérifiez la date du PC, puis refaites un code (option 3). |
+| Code d'accès refusé : « établi pour un autre PC » | Refaites le code avec le code PC affiché dans la fenêtre de l'espace NEXORA. |
+| Code d'accès refusé : « celui de NEXORA Gestion commerciale » | Le code vient de `Licences_Editeur.bat`. Refaites-le avec `Licences_Stock.bat`. |
+| Le directeur ne peut plus changer le nom, l'IFU ou le RCCM | Normal depuis la 1.1.0, une fois la licence activée. Modifiez-les dans l'espace NEXORA, onglet **Identité de l'entreprise**. |
+| « Le rôle de ce compte n'existe plus » | Un rôle sur mesure a été supprimé. Le directeur donne un autre rôle au compte (**Utilisateurs → Modifier**). |
 
-## 11. Liste de contrôle de la livraison
+## 12. Liste de contrôle de la livraison
 
 - [ ] Logiciel mis à jour et installateur refabriqué ; tests au vert.
 - [ ] Licence de test émise et activée sur le PC de NEXORA avec la vraie clé privée.
 - [ ] Catalogue du client importé et vérifié sur le PC de NEXORA.
 - [ ] Chez le client : installation, compte directeur, code de secours noté.
 - [ ] Configuration : 5 magasins, 5 dépôts, renommés avec les vrais noms.
-- [ ] Paramètres : adresse, téléphone, IFU, RCCM.
+- [ ] Paramètres : adresse, téléphone, IFU, RCCM (nom, IFU et RCCM vérifiés **avant** l'activation de la licence).
 - [ ] Catalogue importé, stocks de départ vérifiés.
 - [ ] Comptes des employés créés.
 - [ ] Copie automatique vers un 2e emplacement réglée, et premier essai réussi.
 - [ ] Un bon de chaque type imprimé avec le client.
 - [ ] Formation faite, manuel d'utilisation remis.
 - [ ] Paiement reçu, puis licence Multi-sites émise et activée.
+- [ ] Espace NEXORA : installation notée au carnet de maintenance, fiche d'intervention signée.
 
-## 12. Ce qui ne va jamais dans GitHub
+## 13. Ce qui ne va jamais dans GitHub
 
 Le fichier `.gitignore` les écarte :
 - `cle_privee_EDITEUR.txt` ;
-- `licences_emises*.csv` et `resets_emis*.csv` ;
+- `licences_emises*.csv`, `resets_emis*.csv` et `codes_admin_emis*.csv` ;
+- les fichiers de tournée `codes_du_jour_*.txt` ;
 - toute base `*.db` de client ;
 - la politique de prix confidentielle.

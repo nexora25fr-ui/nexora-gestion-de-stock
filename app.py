@@ -21,7 +21,7 @@ import theme
 import ui
 from db import DroitRefuse
 
-VERSION = "1.0.0"
+VERSION = "1.1.0"
 SAUVEGARDE_MINUTES = 30  # sauvegarde automatique pendant le travail
 MODULES = (db, demo, documents, droits, ecrans, ed25519, licence, tableur, theme, ui)
 
@@ -187,7 +187,8 @@ class Application(tk.Tk):
                 texte = (f"DÉMONSTRATION : identifiant « directeur » (ou « gestion », « magasin », « compta »), "
                          f"mot de passe « {demo.MOT_DE_PASSE} ». Données fictives, recréées à chaque lancement.")
             ecran = theme.EcranConnexion(self, self.base.identite_publique(), "Connexion", texte,
-                                         champs, "Se connecter", self._connecter, oublie=self.mot_de_passe_oublie, **lic)
+                                         champs, "Se connecter", self._connecter, oublie=self.mot_de_passe_oublie, **lic,
+                                         liens=[("Espace NEXORA (maintenance)", self.espace_nexora)])
         ecran.pack(fill="both", expand=True)
 
     def _connecter(self, v):
@@ -255,6 +256,19 @@ class Application(tk.Tk):
             ui.message_copiable(self, "Nouveau code de secours", "Mot de passe modifié. Votre NOUVEAU code de secours :", r,
                                 "L'ancien code ne fonctionne plus. Notez celui-ci et rangez-le en lieu sûr.")
 
+    def espace_nexora(self):
+        """Espace réservé à NEXORA (maintenance) : s'ouvre avec le code d'accès du jour, fabriqué par l'outil de NEXORA pour le
+        code de CE PC et valable ce jour-là seulement. Aucun compte n'est nécessaire."""
+        code_pc = self.base.etat_licence().get("code") or ""
+        if not code_pc:
+            return messagebox.showinfo("Espace NEXORA", "L'espace NEXORA n'est disponible que sur le logiciel installé.", parent=self)
+        v = ui.demander(self, "Espace NEXORA — réservé à NEXORA", [
+            ("info", f"Code de ce PC (à donner à NEXORA) : {code_pc}", "info"),
+            ("code", "Code d'accès du jour (fourni par NEXORA)", "texte")], bouton="Ouvrir", largeur=60,
+            valider=lambda v: (v["code"], self.base.admin_ouvrir(v["code"])))
+        if v:
+            ecrans.FenetreNexora(self, self.base, *v)
+
     def fenetre_licence(self):
         e = self.base.etat_licence()
         r = ui.demander(self, "Activer une licence", [
@@ -288,7 +302,7 @@ class Application(tk.Tk):
         self.zone = ttk.Frame(corps)
         self.zone.pack(side="left", fill="both", expand=True)
         u = self.base.user
-        ttk.Label(barre, text=f"{u['nom']} — {droits.ROLES.get(u['role'], u['role'])}", style="Barre.TLabel").pack(side="left")
+        ttk.Label(barre, text=f"{u['nom']} — {self.base.libelle_role(u['role'])}", style="Barre.TLabel").pack(side="left")
         self.lbl_message = ttk.Label(barre, text="", style="Barre.TLabel", foreground=theme.BLEU)
         self.lbl_message.pack(side="left", padx=20)
         ttk.Button(barre, text="Se déconnecter", command=self.se_deconnecter).pack(side="right")
@@ -520,6 +534,12 @@ def verifier_installation():
         assert tableur.lire_xlsx(os.path.join(dossier, "t.xlsx"))[1] == ["1"]
         assert ed25519.verifier(ed25519.cle_publique(b"\x01" * 32), b"x", ed25519.signer(b"\x01" * 32, b"x"))
         assert len(lic.code) == 19
+        essai = b"\x01" * 32  # espace NEXORA : code du jour (clé d'essai, jamais la vraie) et fiche d'intervention
+        assert licence.lire_code_admin(licence.fabriquer_code_admin(essai, lic.octets_pc), lic.octets_pc, ed25519.cle_publique(essai))
+        assert b._q("SELECT COUNT(*) c FROM journal_technique")[0]["c"] >= 1
+        documents.html_fiche_intervention({"intervention": {"id": 1, "date": db.aujourdhui(), "nature": "Visite sur place",
+                                                            "intervenant": "NEXORA", "actions": "Contrôle", "prochaine": ""},
+                                           "entreprise": b.parametres(), "version": VERSION, "licence": "", "code_pc": lic.code})
         b.fermer()
         demo.creer(os.path.join(dossier, "demo.db"), jours=10).fermer()  # le mode démonstration est bien embarqué
         resultat, code = f"NEXORA Stock {VERSION} : installation vérifiée le {datetime.datetime.now():%d/%m/%Y %H:%M}\n", 0

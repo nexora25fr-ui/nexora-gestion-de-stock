@@ -1,5 +1,18 @@
 # NEXORA - GESTION DE STOCK — nouveautés par version
 
+## Version 1.1.0 — espace NEXORA (maintenance)
+- **Espace NEXORA**, réservé à l'éditeur : lien « Espace NEXORA (maintenance) » sur l'écran de connexion, ouvert par un
+  **code d'accès du jour** signé pour CE PC et CE jour (préfixe NSA). Aucun secret dans le logiciel ; un code de la Gestion
+  commerciale (NXA) n'ouvre pas NEXORA Stock. Chaque visite est notée au journal du client (utilisateur « NEXORA »).
+- Onglets : licence et état (emplacements, sauvegardes, intégrité, nouvelle clé), **rôles et droits** (droits des rôles prévus,
+  rôles personnalisés), **identité de l'entreprise**, **carnet de maintenance** avec fiche d'intervention imprimable,
+  **journal technique** (mises à jour, licences, codes refusés, réglages).
+- Nom, IFU et RCCM **verrouillés** pour le directeur une fois la licence activée (un champ vide peut encore être rempli).
+- Le directeur garde tous les droits et continue de créer, bloquer et dépanner les comptes de ses employés.
+- Outil de l'éditeur : option 3 (code du jour pour un client) et option 4 (codes d'une tournée, fichier
+  `codes_du_jour_stock_AAAA-MM-JJ.txt`), registre `codes_admin_emis_stock.csv`.
+- 23 nouveaux tests (91 au total). Vérification `--verifier` étendue à l'espace NEXORA.
+
 ## Version 1.0.0 — première version (livraison client : mercredi 2 décembre 2026)
 - Stock par emplacement (magasins et dépôts), coût moyen pondéré, bons d'entrée, de sortie et de transfert imprimables.
 - Annulation par mouvements inverses (directeur, motif obligatoire) : rien n'est jamais effacé.

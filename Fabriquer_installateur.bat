@@ -30,7 +30,7 @@ echo  Inno Setup : %ISCC%
 if errorlevel 1 goto erreur
 echo.
 echo  OK : l'installateur est pret :
-echo       %~dp0installateur\Installer_NEXORA_Stock_1.0.0.exe
+echo       %~dp0installateur\Installer_NEXORA_Stock_1.1.0.exe
 pause
 exit /b 0
 

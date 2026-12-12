@@ -1,0 +1,124 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<title>NEXORA Stock — Fiche pratique : maintenance chez un client</title>
+<style>
+  @page { size: A4; margin: 11mm 12mm; }
+  * { box-sizing: border-box; }
+  body { font-family: "Segoe UI", Arial, sans-serif; color: #14302a; font-size: 10.6px; line-height: 1.38; margin: 0; }
+  .tete { display: flex; align-items: center; gap: 12px; background: linear-gradient(160deg,#04251e,#0b6b52); color: #fff;
+          padding: 9px 14px; border-radius: 6px; }
+  .cube { width: 34px; height: 34px; background: #d9a73a; border-radius: 5px; display: flex; align-items: center;
+          justify-content: center; font-weight: bold; font-size: 20px; color: #04251e; box-shadow: 3px 3px 0 rgba(0,0,0,.25); }
+  .tete h1 { font-size: 17px; margin: 0; letter-spacing: .5px; }
+  .tete .st { color: #f3d98b; font-size: 10px; letter-spacing: 2px; }
+  .tete .conf { margin-left: auto; background: #b00020; padding: 3px 9px; border-radius: 4px; font-weight: bold; font-size: 9.5px; letter-spacing: .5px; }
+  h2 { color: #0b6b52; font-size: 12.5px; border-bottom: 2px solid #d9a73a; padding-bottom: 2px; margin: 10px 0 4px; }
+  ol, ul { margin: 2px 0 4px; padding-left: 17px; }
+  li { margin: 2px 0; }
+  .cols { display: grid; grid-template-columns: 1fr 1fr; gap: 0 16px; }
+  .regle { background: #fff8e8; border-left: 4px solid #d9a73a; padding: 5px 9px; margin: 8px 0 2px; }
+  .note { background: #eef5f1; border-left: 4px solid #0b6b52; padding: 5px 9px; margin: 5px 0; }
+  code { background: #eef5f1; padding: 0 3px; border-radius: 3px; font-family: Consolas, monospace; font-size: 10px; }
+  table { width: 100%; border-collapse: collapse; margin: 3px 0; }
+  th, td { border: 1px solid #c5ddd3; padding: 3px 6px; text-align: left; vertical-align: top; }
+  th { background: #0b6b52; color: #fff; font-weight: 600; }
+  .pied { color: #56756a; font-size: 9.5px; margin-top: 8px; border-top: 1px solid #c5ddd3; padding-top: 4px; }
+</style>
+</head>
+<body>
+
+<div class="tete">
+  <div class="cube">N</div>
+  <div><h1>Faire une maintenance chez un client</h1><div class="st">NEXORA STOCK · VERSION 1.1.0 · FICHE PRATIQUE</div></div>
+  <div class="conf">CONFIDENTIEL — NEXORA</div>
+</div>
+
+<div class="regle"><strong>Règle d'or.</strong> La clé USB qui contient <code>cle_privee_EDITEUR.txt</code> ne se branche
+<strong>jamais</strong> sur le PC d'un client. Chez le client, tu n'apportes que les <strong>codes du jour</strong> (sur ton
+téléphone ou une autre clé USB) et, si besoin, l'installateur de la nouvelle version.</div>
+
+<div class="cols">
+<div>
+<h2>1. La veille, chez toi</h2>
+<ol>
+  <li>Branche ta clé USB et double-clique <code>NEXORA Stock\Licences_Stock.bat</code> (pas celui de la Gestion commerciale).</li>
+  <li>Choisis <strong>4</strong> (plusieurs clients) ou <strong>3</strong> (un seul client).</li>
+  <li>Tape les numéros des clients de la tournée (ex. <code>1,3,5</code>), puis la date : Entrée = demain
+      (option 4) ; pour l'option 3, tape <strong>D</strong> pour demain.</li>
+  <li>L'outil écrit <code>codes_du_jour_stock_AAAA-MM-JJ.txt</code> : copie ce fichier sur ton téléphone ou sur une autre clé USB.</li>
+  <li>Si une mise à jour est prévue : prends le dernier installateur (<code>Installer_NEXORA_Stock_1.1.0.exe</code>).</li>
+</ol>
+<div class="note">Un code ne marche que <strong>ce jour-là</strong> et <strong>sur ce PC-là</strong>. Un code de la Gestion
+commerciale n'ouvre pas NEXORA Stock, même sur le même PC.</div>
+
+<h2>2. En arrivant</h2>
+<ol>
+  <li>Demande au directeur de <strong>terminer le bon en cours</strong> puis de fermer NEXORA Stock.</li>
+  <li><strong>Sauvegarde d'abord</strong> : <em>Sauvegardes → Faire une sauvegarde</em> sur ta clé de travail
+      (ou copie <code>stock.db</code> du dossier <code>NEXORA Stock</code>).</li>
+  <li>Vérifie la <strong>date et l'heure</strong> du PC (sinon le code du jour est refusé).</li>
+</ol>
+
+<h2>3. Ouvrir l'espace NEXORA</h2>
+<ol>
+  <li>Écran de connexion → lien <strong>« Espace NEXORA (maintenance) »</strong> (en bas, à droite).</li>
+  <li>Vérifie que le <strong>code du PC</strong> affiché est bien celui du client, puis colle le code du jour
+      → <strong>Ouvrir</strong>. Pas besoin du mot de passe du directeur.</li>
+</ol>
+</div>
+
+<div>
+<h2>4. Le contrôle (onglets de l'espace NEXORA)</h2>
+<ul>
+  <li><strong>Licence et état</strong> : offre, magasins et dépôts utilisés / permis, version, dernière sauvegarde,
+      <strong>2e copie</strong> (clé USB, OneDrive), <strong>intégrité</strong> des données (✔ vert attendu).
+      Changement d'offre : <em>Installer une nouvelle clé de licence</em> (clé faite avec l'option 1 de l'outil).</li>
+  <li><strong>Rôles et droits</strong> : seulement si le client le demande (prestation : ex. rôle « Chef de dépôt »).
+      Le directeur crée et bloque lui-même ses employés.</li>
+  <li><strong>Identité</strong> : nom, IFU, RCCM exacts ? (ils sont imprimés sur les bons).</li>
+  <li><strong>Journal technique</strong> : mises à jour, licences, codes refusés.</li>
+  <li>Hors de l'espace : <em>Alertes</em> (ruptures), inventaires en cours, place sur le disque, antivirus.</li>
+</ul>
+
+<h2>5. Mise à jour (si prévue)</h2>
+<ol>
+  <li>Sauvegarde faite (étape 2) → lance l'installateur par-dessus l'ancien. Données et licence sont conservées.</li>
+  <li>Relance NEXORA Stock : le journal technique note le changement de version.</li>
+</ol>
+
+<h2>6. Terminer la visite</h2>
+<ol>
+  <li><strong>Carnet de maintenance → Noter une intervention</strong> : date, nature, intervenant, travaux,
+      prochaine visite.</li>
+  <li>Sélectionne la ligne → <strong>Imprimer la fiche d'intervention</strong> → deux signatures (client et
+      NEXORA), une copie chacun.</li>
+  <li><strong>Fermer l'espace NEXORA</strong>. Le client voit ta visite dans son journal (« NEXORA »).</li>
+  <li>De retour : efface le fichier <code>codes_du_jour_stock_…txt</code> ; facture la maintenance annuelle si besoin
+      (15 000 / 27 000 / 42 000 FCFA).</li>
+</ol>
+</div>
+</div>
+
+<h2>Si ça bloque</h2>
+<table>
+  <tr><th style="width:36%">Message</th><th>Que faire</th></tr>
+  <tr><td>« valable le JJ/MM/AAAA seulement »</td><td>La date du PC est fausse, ou le code est d'un autre jour. Corrige la date,
+      sinon refais un code (option 3, jour = aujourd'hui) et envoie-le-toi.</td></tr>
+  <tr><td>« établi pour un autre PC »</td><td>Mauvais client dans la liste : refais le code avec le code PC affiché.</td></tr>
+  <tr><td>« celui de NEXORA Gestion commerciale »</td><td>Le code vient de <code>Licences_Editeur.bat</code> : refais-le avec
+      <code>Licences_Stock.bat</code>.</td></tr>
+  <tr><td>« couvre N emplacements » (nouvelle clé refusée)</td><td>Le client a plus de magasins et dépôts actifs que l'offre :
+      émets la bonne offre (P ou M) avec l'option 1.</td></tr>
+  <tr><td>Intégrité ⚠ (données modifiées hors du logiciel)</td><td>Ne rescelle pas toi-même : vois avec le directeur
+      (<em>Journal → Vérifier l'intégrité</em>), restaurer une sauvegarde saine ou accepter l'état après vérification.</td></tr>
+  <tr><td>Le directeur a perdu mot de passe ET code de secours</td><td>Outil, option 2 (code de réinitialisation) → écran de
+      connexion → « Mot de passe oublié ? » → Non. Ses données ne sont pas touchées.</td></tr>
+</table>
+
+<div class="pied">NEXORA · Ab-Calavi, Tokan (Bénin) · WhatsApp +229 01 96 39 44 14 — Détail complet : manuel de procédure NEXORA Stock, §10.
+Document interne : ne pas remettre au client.</div>
+
+</body>
+</html>

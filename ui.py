@@ -7,7 +7,7 @@ from tkinter import messagebox, ttk
 import theme
 from db import DroitRefuse, date_fr, date_iso, fmt_qte, sans_accents
 
-VERSION = "1.0.0"
+VERSION = "1.1.0"
 POLICE = theme.POLICE
 
 
