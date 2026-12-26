@@ -43,7 +43,7 @@ Il fait partie de la gamme NEXORA : même technologie, même habillage et même 
 | `demo.py`, `Demo_NEXORA_Stock.bat` | **Démonstration** : quincaillerie fictive (5 magasins, 5 dépôts, 3 mois d'activité), recréée à chaque lancement dans « NEXORA Stock DEMO », sous la licence du PC. `NEXORA-Stock.exe --demo`, ou le raccourci « NEXORA Stock - Démonstration » du menu Démarrer |
 | `.github/workflows/installateur-windows.yml` | Fabrication automatique de l'installateur sur GitHub (onglet Actions) |
 | `manuel_utilisation.html`, `Manuel_utilisation_NEXORA_Stock.pdf` | Manuel du client (installé avec le logiciel) |
-| `documentation/` | Fabrication des manuels en PDF : `python fabriquer_manuels.py && node _pdf.js` |
+| `documentation/` | Fabrication des manuels en PDF : `python fabriquer_manuels.py && node _pdf.js`. Le manuel d'utilisation est mis en page par `manuel_utilisation_pdf.py`, avec les captures de `images/` (refaites par `captures_manuel.py`, sur la démonstration) |
 | `MANUEL_PROCEDURE.md` | **Confidentiel NEXORA** : fabrication, installation, licences, récupération d'accès, espace NEXORA |
 | `fiche_maintenance.html` | **Interne NEXORA** : fiche pratique d'une page « faire une maintenance chez un client » (à imprimer) |
 | `commercial/` | Catalogue de prix pour les clients (PDF). La politique de prix confidentielle n'est jamais mise dans le dépôt |

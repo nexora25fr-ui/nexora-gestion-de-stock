@@ -1,5 +1,6 @@
 """Fabrique les manuels en PDF : python fabriquer_manuels.py && node _pdf.js
-- Manuel d'utilisation (client) : à partir de ../manuel_utilisation.html, avec une page de couverture.
+- Manuel d'utilisation (client) : à partir de ../manuel_utilisation.html, mis en page par manuel_utilisation_pdf.py
+  (captures d'écran dans images/, refaites par captures_manuel.py).
 - Manuel de procédure (NEXORA, confidentiel) : à partir de ../MANUEL_PROCEDURE.md (demande le module « markdown »)."""
 import os
 import re
@@ -32,19 +33,10 @@ CSS_COUVERTURE = """
 """
 
 # ---------------------------------------------------------------- manuel d'utilisation (client)
-html = open(os.path.join(RACINE, "manuel_utilisation.html"), encoding="utf-8").read()
-html = html.replace("</style>", CSS_COUVERTURE + """
-@page { size: A4; margin: 0; }
-body { background: #fff !important; }
-.page { padding: 0 !important; max-width: none !important; }
-header { margin: 0 0 16px !important; border-radius: 3mm; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
-h2 { page-break-after: avoid; } table, .encadre, .attention { page-break-inside: avoid; }
-.sommaire { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
-</style>""", 1)
-html = html.replace('<div class="page">', '<div class="page">' + couverture(
-    "Manuel d'utilisation", "Suivez votre stock magasin par magasin, dépôt par dépôt : entrées, sorties, transferts, inventaires, "
-    "alertes et rapports."), 1)
-open(os.path.join(ICI, "_manuel_utilisation_pdf.html"), "w", encoding="utf-8").write(html)
+# Mise en page imprimée (bandeau, sommaire paginé, captures d'écran) : voir manuel_utilisation_pdf.py
+import manuel_utilisation_pdf  # noqa: E402
+
+manuel_utilisation_pdf.fabriquer()
 
 # ---------------------------------------------------------------- manuel de procédure (NEXORA, confidentiel)
 import markdown
