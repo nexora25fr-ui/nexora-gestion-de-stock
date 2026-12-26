@@ -370,6 +370,38 @@ class TestInterfaceEspaceNexora(unittest.TestCase):
             self.assertLessEqual(w.winfo_rooty() + w.winfo_height(), e.winfo_rooty() + e.winfo_height(), texte)
         e.destroy()
 
+    def test_formulaire_case_afficher_le_mot_de_passe(self):
+        """1.1.1 : toute fenêtre avec un mot de passe (nouvel utilisateur, réinitialisation…) a la case « Afficher »."""
+        from tkinter import ttk
+        import ui
+        self.racine.deiconify()
+        f = ui.Formulaire(self.racine, "Nouvel utilisateur", [("nom", "Nom complet *", "texte"), ("mdp", "Mot de passe", "secret"),
+                                                             ("mdp2", "Confirmer le mot de passe", "secret")])
+        self.racine.update()
+        cases = []
+
+        def chercher(w):
+            for x in w.winfo_children():
+                if isinstance(x, ttk.Checkbutton):
+                    cases.append(x)
+                chercher(x)
+
+        chercher(f)
+        self.assertEqual([c.cget("text") for c in cases], ["Afficher les mots de passe"])
+        mdp, nom = f.widgets["mdp"][1], f.widgets["nom"][1]
+        self.assertEqual(str(mdp.cget("show")), "•")
+        cases[0].invoke()
+        self.assertEqual((str(mdp.cget("show")), str(f.widgets["mdp2"][1].cget("show")), str(nom.cget("show"))), ("", "", ""))
+        cases[0].invoke()
+        self.assertEqual(str(mdp.cget("show")), "•")
+        f.destroy()
+        g = ui.Formulaire(self.racine, "Article", [("nom", "Désignation", "texte")])  # sans mot de passe : pas de case
+        self.racine.update()
+        cases.clear()
+        chercher(g)
+        self.assertEqual(cases, [])
+        g.destroy()
+
     def test_lien_sur_l_ecran_de_connexion(self):
         import theme
         from tkinter import ttk

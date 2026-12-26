@@ -266,6 +266,7 @@ class Formulaire(tk.Toplevel):
         self.resultat = None
         self.valider = valider
         self.widgets, self.vars, self.choix = {}, {}, {}
+        self.secrets, zone_secret = [], None  # champs mot de passe : une case « Afficher » les montre en clair
         valeurs = valeurs or {}
         cadre = ttk.Frame(self, padding=(18, 14, 18, 10))
         cadre.pack(fill="both", expand=True)
@@ -324,11 +325,19 @@ class Formulaire(tk.Toplevel):
                 w = ttk.Entry(zone, textvariable=var, width=largeur, show="•" if genre == "secret" else "")
                 w.grid(row=ligne, column=1, sticky="ew", pady=3)
                 w.bind("<Return>", lambda e: self.soumettre())
+                if genre == "secret":
+                    self.secrets.append(w)
+                    zone_secret = zone
             if premier is None and genre not in ("case",):
                 premier = w
             self.widgets[cle] = (genre, w)
             self.vars[cle] = var
             ligne += 1
+        self.voir_secret = tk.BooleanVar(value=False)
+        if self.secrets:
+            texte = "Afficher le mot de passe" if len(self.secrets) == 1 else "Afficher les mots de passe"
+            ttk.Checkbutton(zone_secret, text=texte, variable=self.voir_secret, command=self._montrer_secrets, takefocus=False).grid(
+                row=zone_secret.grid_size()[1], column=1, sticky="w", pady=(0, 3))
         self.erreur = ttk.Label(cadre, text="", foreground=theme.ROUGE, wraplength=px(700 if multi else 460), justify="left")
         self.erreur.grid(row=ligne_corps + 1, column=0, columnspan=2, sticky="w", pady=(6, 0))
         boutons = ttk.Frame(cadre)
@@ -342,6 +351,10 @@ class Formulaire(tk.Toplevel):
         self.grab_set()
         if premier is not None:
             self.after(80, premier.focus_set)
+
+    def _montrer_secrets(self):
+        for w in self.secrets:
+            w.configure(show="" if self.voir_secret.get() else "•")
 
     def valeurs(self):
         res = {}

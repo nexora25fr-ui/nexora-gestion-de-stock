@@ -1,9 +1,11 @@
 # NEXORA - GESTION DE STOCK — nouveautés par version
 
-## Version 1.1.1 — écran Paramètres sur les petits écrans
+## Version 1.1.1 — petits écrans et « Afficher le mot de passe »
 - **Paramètres** : les boutons « Enregistrer » et « Changer mon mot de passe » sont toujours visibles, même sur un portable
   1366 × 768 ou avec un affichage agrandi (avant, le texte du bouton Enregistrer pouvait être caché). Si l'écran est trop petit,
   le haut de la page défile avec une barre de défilement.
+- **Case « Afficher le mot de passe »** dans toutes les fenêtres où l'on tape un mot de passe : nouvel utilisateur,
+  réinitialisation par le directeur, « Mon mot de passe », premier compte, code de secours.
 - Mise à jour chez un client : lancez le nouvel installateur par-dessus ; données et licence conservées. Le journal technique
   note « Mise à jour du logiciel 1.1.0 → 1.1.1 ». L'outil de l'éditeur ne change pas (inutile de recopier la clé USB).
 
