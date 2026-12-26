@@ -9,7 +9,7 @@ from html import escape as esc
 
 from db import GENRES_DEPOT, date_fr, fmt, fmt_qte
 
-VERSION = "1.1.0"
+VERSION = "1.1.1"
 
 CSS = """
 @page { size: A4 %(orientation)s; margin: 12mm 10mm; }

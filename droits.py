@@ -11,7 +11,7 @@ import hashlib
 import hmac
 import secrets
 
-VERSION = "1.1.0"
+VERSION = "1.1.1"
 CONTACT_NEXORA = "NEXORA — WhatsApp +229 01 96 39 44 14"
 
 ROLES = {

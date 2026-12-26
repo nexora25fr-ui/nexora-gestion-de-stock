@@ -12,7 +12,7 @@ import struct
 
 ICI = os.path.dirname(os.path.abspath(__file__))
 RACINE = os.path.dirname(ICI)
-VERSION = "1.1.0"
+VERSION = "1.1.1"
 LOGO = """<svg viewBox="0 0 60 60" width="{t}" height="{t}"><polygon points="30,4 56,17 30,30 4,17" fill="#f3d98b" stroke="#9a6f1f" stroke-width="1.5"/>
 <polygon points="4,17 30,30 30,56 4,43" fill="#d9a73a" stroke="#9a6f1f" stroke-width="1.5"/><polygon points="30,30 56,17 56,43 30,56" fill="#9a6f1f" stroke="#6e4e12" stroke-width="1.5"/>
 <text x="17" y="47" font-family="Inter,Arial" font-weight="800" font-size="17" fill="#04251e" text-anchor="middle">N</text></svg>"""

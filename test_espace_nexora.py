@@ -342,6 +342,34 @@ class TestInterfaceEspaceNexora(unittest.TestCase):
         editeur.destroy()
         f.destroy()
 
+    def test_parametres_boutons_visibles_sur_petit_ecran(self):
+        """1.1.1 : sur un petit écran (portable, affichage agrandi), le bouton Enregistrer de Paramètres gardait sa place mais
+        perdait sa hauteur (texte invisible). Les boutons passent en premier ; le reste défile."""
+        import types
+        from tkinter import ttk
+        import ecrans
+        self.b.connecter("dir", "secret1")
+        self.racine.deiconify()
+        self.racine.geometry("1000x340")
+        e = ecrans.EcranParametres(self.racine, types.SimpleNamespace(base=self.b, changer_mot_de_passe=lambda: None))
+        e.pack(fill="both", expand=True)
+        for _ in range(5):
+            self.racine.update()
+
+        def boutons(w):
+            for x in w.winfo_children():
+                if isinstance(x, ttk.Button):
+                    yield x
+                yield from boutons(x)
+
+        par_texte = {x.cget("text"): x for x in boutons(e)}
+        for texte in ("Enregistrer", "Changer mon mot de passe"):
+            w = par_texte[texte]
+            self.assertTrue(w.winfo_ismapped(), texte)
+            self.assertGreaterEqual(w.winfo_height(), w.winfo_reqheight(), texte)
+            self.assertLessEqual(w.winfo_rooty() + w.winfo_height(), e.winfo_rooty() + e.winfo_height(), texte)
+        e.destroy()
+
     def test_lien_sur_l_ecran_de_connexion(self):
         import theme
         from tkinter import ttk

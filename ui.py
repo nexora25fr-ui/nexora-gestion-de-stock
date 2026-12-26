@@ -7,7 +7,7 @@ from tkinter import messagebox, ttk
 import theme
 from db import DroitRefuse, date_fr, date_iso, fmt_qte, sans_accents
 
-VERSION = "1.1.0"
+VERSION = "1.1.1"
 POLICE = theme.POLICE
 
 
@@ -546,24 +546,40 @@ class SelecteurArticle(ttk.Frame):
 
 
 class Defilant(ttk.Frame):
-    """Cadre avec barre de défilement verticale (pour les écrans longs)."""
+    """Cadre avec barre de défilement verticale (pour les écrans longs) : la barre n'apparaît que si le contenu dépasse,
+    par exemple sur un petit écran de portable ou avec un affichage agrandi."""
 
     def __init__(self, parent):
         super().__init__(parent)
         self.canvas = tk.Canvas(self, highlightthickness=0, bd=0, background=theme.BLEU_PALE)
-        sb = ttk.Scrollbar(self, orient="vertical", command=self.canvas.yview)
+        self.sb = ttk.Scrollbar(self, orient="vertical", command=self.canvas.yview)
         self.interieur = ttk.Frame(self.canvas)
-        self.interieur.bind("<Configure>", lambda e: self.canvas.configure(scrollregion=self.canvas.bbox("all")))
         self._fen = self.canvas.create_window((0, 0), window=self.interieur, anchor="nw")
-        self.canvas.bind("<Configure>", lambda e: self.canvas.itemconfigure(self._fen, width=e.width))
-        self.canvas.configure(yscrollcommand=sb.set)
+        self.canvas.configure(yscrollcommand=self.sb.set)
         self.canvas.pack(side="left", fill="both", expand=True)
-        sb.pack(side="right", fill="y")
+        self.interieur.bind("<Configure>", self._maj)
+        self.canvas.bind("<Configure>", self._maj)
         self.canvas.bind("<Enter>", lambda e: self.canvas.bind_all("<MouseWheel>", self._molette))
         self.canvas.bind("<Leave>", lambda e: self.canvas.unbind_all("<MouseWheel>"))
+        self.bind("<Destroy>", lambda e: self.canvas.unbind_all("<MouseWheel>") if e.widget is self else None)
+
+    def _maj(self, _e=None):
+        self.canvas.itemconfigure(self._fen, width=self.canvas.winfo_width())
+        self.canvas.configure(scrollregion=(0, 0, self.canvas.winfo_width(), self.interieur.winfo_reqheight()))
+        besoin = self.interieur.winfo_reqheight() > self.canvas.winfo_height() + 1
+        if besoin and not self.sb.winfo_ismapped():
+            self.sb.pack(side="right", fill="y", before=self.canvas)
+        elif not besoin and self.sb.winfo_ismapped():
+            self.sb.pack_forget()
+            self.canvas.yview_moveto(0)
 
     def _molette(self, e):
-        self.canvas.yview_scroll(int(-e.delta / 120) or (-1 if e.delta > 0 else 1), "units")
+        if not self.sb.winfo_ismapped():
+            return
+        try:
+            self.canvas.yview_scroll(int(-e.delta / 120) or (-1 if e.delta > 0 else 1), "units")
+        except tk.TclError:
+            pass
 
 
 def carte_kpi(parent, titre, valeur, note="", alerte=False):

@@ -14,7 +14,7 @@ import zipfile
 from xml.etree import ElementTree as ET
 from xml.sax.saxutils import escape
 
-VERSION = "1.1.0"
+VERSION = "1.1.1"
 
 # --------------------------------------------------------------------- correspondances de colonnes
 MAP_ARTICLES = {

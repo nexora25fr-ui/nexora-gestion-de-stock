@@ -13,10 +13,10 @@ import droits
 import tableur
 import theme
 from db import GENRES, GENRES_DEPOT, MOTIFS, date_fr, date_iso, fmt, fmt_qte, nombre_import
-from ui import (SelecteurArticle, Tableau, action, carte_kpi, centrer, debut_mois, demander, elargir_liste, lire_periode,
+from ui import (Defilant, SelecteurArticle, Tableau, action, carte_kpi, centrer, debut_mois, demander, elargir_liste, lire_periode,
                 message_copiable, periode_defaut, px, titre_ecran)
 
-VERSION = "1.1.0"
+VERSION = "1.1.1"
 TOUS = "— Tous —"
 
 
@@ -2296,15 +2296,24 @@ class EcranParametres(Ecran):
     def __init__(self, parent, app):
         super().__init__(parent, app)
         p = self.base.parametres()
-        g = ttk.LabelFrame(self, text=" Entreprise (en-tête des documents) ", padding=12)
-        g.pack(fill="x")
+        # Boutons placés en premier, en bas : toujours visibles, même sur un petit écran (portable 1366 × 768, affichage agrandi).
+        # Le reste de l'écran défile s'il ne tient pas.
+        boutons = ttk.Frame(self)
+        boutons.pack(side="bottom", fill="x", pady=(8, 0))
+        self.bouton(boutons, "Enregistrer", self.enregistrer, "parametres.ecrire", "Accent.TButton")
+        ttk.Button(boutons, text="Changer mon mot de passe", command=app.changer_mot_de_passe).pack(side="right")
+        zone = Defilant(self)
+        zone.pack(fill="both", expand=True)
+        corps = zone.interieur
+        g = ttk.LabelFrame(corps, text=" Entreprise (en-tête des documents) ", padding=(12, 8))
+        g.pack(fill="x", padx=(0, 4))
         self.vars, self.champs = {}, {}
         verrou = self.base.identite_verrouillee()
         for i, (cle, lib) in enumerate(db.CHAMPS_ENTREPRISE):
-            ttk.Label(g, text=lib).grid(row=i, column=0, sticky="w", pady=3, padx=(0, 12))
+            ttk.Label(g, text=lib).grid(row=i, column=0, sticky="w", pady=2, padx=(0, 12))
             v = tk.StringVar(value=p.get(cle, ""))
             champ = ttk.Entry(g, textvariable=v, width=70)
-            champ.grid(row=i, column=1, sticky="we", pady=3)
+            champ.grid(row=i, column=1, sticky="we", pady=2)
             if verrou and cle in db.IDENTITE_VERROUILLEE and p.get(cle):
                 champ.state(["readonly"])  # lié à la licence : seul NEXORA le modifie (espace NEXORA)
             self.vars[cle], self.champs[cle] = v, champ
@@ -2312,8 +2321,8 @@ class EcranParametres(Ecran):
             ttk.Label(g, text=f"🔒 Le nom, l'IFU et le RCCM sont liés à votre licence : pour les modifier, contactez {droits.CONTACT_NEXORA}.",
                       style="SousTitre.TLabel", wraplength=px(760), justify="left").grid(
                 row=len(db.CHAMPS_ENTREPRISE), column=0, columnspan=2, sticky="w", pady=(6, 0))
-        o = ttk.LabelFrame(self, text=" Options ", padding=12)
-        o.pack(fill="x", pady=(10, 0))
+        o = ttk.LabelFrame(corps, text=" Options ", padding=(12, 8))
+        o.pack(fill="x", pady=(8, 0), padx=(0, 4))
         ttk.Label(o, text="Devise").grid(row=0, column=0, sticky="w", padx=(0, 12))
         self.vars["devise"] = tk.StringVar(value=p.get("devise", "FCFA"))
         ttk.Entry(o, textvariable=self.vars["devise"], width=10).grid(row=0, column=1, sticky="w")
@@ -2323,10 +2332,6 @@ class EcranParametres(Ecran):
         self.negatif = tk.BooleanVar(value=p.get("stock_negatif") == "1")
         ttk.Checkbutton(o, text="Autoriser une sortie même si le stock affiché est insuffisant (déconseillé : le stock peut devenir négatif)",
                         variable=self.negatif).grid(row=2, column=0, columnspan=2, sticky="w")
-        b = ttk.Frame(self)
-        b.pack(fill="x", pady=12)
-        self.bouton(b, "Enregistrer", self.enregistrer, "parametres.ecrire", "Accent.TButton")
-        ttk.Button(b, text="Changer mon mot de passe", command=app.changer_mot_de_passe).pack(side="right")
 
     @action
     def enregistrer(self):

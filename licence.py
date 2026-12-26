@@ -26,7 +26,7 @@ import time
 
 import ed25519
 
-VERSION = "1.1.0"
+VERSION = "1.1.1"
 DUREE_ESSAI_JOURS = 14
 # Clé publique de l'éditeur (64 caractères hexadécimaux) : elle vérifie les licences, elle ne peut pas en fabriquer.
 # Depuis la 1.9.9 elle est EMBARQUÉE ici, dans le programme même, et non plus seulement dans le fichier cle_editeur.py :

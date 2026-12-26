@@ -5,7 +5,7 @@ biseaux (bords clairs en haut/à gauche, sombres en bas/à droite) et un logo en
 import tkinter as tk
 from tkinter import ttk
 
-VERSION = "1.1.0"
+VERSION = "1.1.1"
 SOUS_TITRE = "G E S T I O N   D E   S T O C K"
 ECHELLE = 1.0  # fixé au démarrage (écrans agrandis à 125 %, 150 %…)
 

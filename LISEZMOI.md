@@ -1,5 +1,12 @@
 # NEXORA - GESTION DE STOCK — nouveautés par version
 
+## Version 1.1.1 — écran Paramètres sur les petits écrans
+- **Paramètres** : les boutons « Enregistrer » et « Changer mon mot de passe » sont toujours visibles, même sur un portable
+  1366 × 768 ou avec un affichage agrandi (avant, le texte du bouton Enregistrer pouvait être caché). Si l'écran est trop petit,
+  le haut de la page défile avec une barre de défilement.
+- Mise à jour chez un client : lancez le nouvel installateur par-dessus ; données et licence conservées. Le journal technique
+  note « Mise à jour du logiciel 1.1.0 → 1.1.1 ». L'outil de l'éditeur ne change pas (inutile de recopier la clé USB).
+
 ## Version 1.1.0 — espace NEXORA (maintenance)
 - **Espace NEXORA**, réservé à l'éditeur : lien « Espace NEXORA (maintenance) » sur l'écran de connexion, ouvert par un
   **code d'accès du jour** signé pour CE PC et CE jour (préfixe NSA). Aucun secret dans le logiciel ; un code de la Gestion

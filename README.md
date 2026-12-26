@@ -4,7 +4,7 @@ Logiciel de **gestion de stock hors ligne** pour les commerces à plusieurs maga
 
 Il fait partie de la gamme NEXORA : même technologie, même habillage et même système de licence que **NEXORA Gestion commerciale** (dépôt `nexora-gestion`), mais les deux logiciels et leurs licences sont strictement séparés.
 
-**Version 1.1.0.** Windows 10/11, Python 3.12+, Tkinter, SQLite. Bibliothèque standard seulement : aucun module à installer pour faire tourner le logiciel.
+**Version 1.1.1.** Windows 10/11, Python 3.12+, Tkinter, SQLite. Bibliothèque standard seulement : aucun module à installer pour faire tourner le logiciel.
 
 ## Ce que fait le logiciel
 
@@ -52,7 +52,7 @@ Il fait partie de la gamme NEXORA : même technologie, même habillage et même 
 
 ```bash
 python app.py              # lancer le logiciel (données dans ~/NEXORA Stock)
-python -m unittest         # tous les tests (base, Excel, licence, rapports, espace NEXORA) : 91
+python -m unittest         # tous les tests (base, Excel, licence, rapports, espace NEXORA) : 92
 python -m unittest test_rapports   # contrôle croisé de tous les rapports : 1+1, 5+5, 10+10, 3+12 et 20+20 emplacements
 python app.py --verifier   # vérification sans fenêtre d'une installation
 python app.py --demo       # démonstration : directeur (ou gestion, magasin, compta) / demo2026

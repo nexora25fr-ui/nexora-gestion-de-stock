@@ -1,6 +1,6 @@
 # NEXORA Stock — Manuel de procédure
 
-**Confidentiel, réservé à NEXORA (éditeur). Version 1.1.0.**
+**Confidentiel, réservé à NEXORA (éditeur). Version 1.1.1.**
 
 Ce document décrit pas à pas tout ce que NEXORA fait autour du logiciel :
 - préparer son PC et mettre le logiciel à jour ;
@@ -62,7 +62,7 @@ Il y a deux façons de faire.
    - la fabrication du programme ;
    - sa vérification (`NEXORA-Stock.exe --verifier`) ;
    - Inno Setup.
-3. Le résultat est `installateur\Installer_NEXORA_Stock_1.1.0.exe`.
+3. Le résultat est `installateur\Installer_NEXORA_Stock_1.1.1.exe`.
 
 **Si les tests échouent, rien n'est fabriqué. Ne livrez jamais dans cet état.**
 

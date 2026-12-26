@@ -21,7 +21,7 @@ import theme
 import ui
 from db import DroitRefuse
 
-VERSION = "1.1.0"
+VERSION = "1.1.1"
 SAUVEGARDE_MINUTES = 30  # sauvegarde automatique pendant le travail
 MODULES = (db, demo, documents, droits, ecrans, ed25519, licence, tableur, theme, ui)
 

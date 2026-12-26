@@ -25,7 +25,7 @@ import unicodedata
 import droits
 import licence as licence_module
 
-VERSION = "1.1.0"
+VERSION = "1.1.1"
 NOM_LOGICIEL = "NEXORA - GESTION DE STOCK"
 CODE_LOGICIEL = "NEXORA-STOCK"
 DEVISE_DEFAUT = "FCFA"
